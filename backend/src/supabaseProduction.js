@@ -10,7 +10,7 @@ import { createClient } from '@supabase/supabase-js'
 import { createSupabaseAuthStack } from './supabaseAuthStack.js'
 import { createUserScopedSupabaseClientFactory } from './supabaseInventoryReader.js'
 import { createSupabaseDiagnosticRouter } from './routes/supabaseDiagnosticRouter.js'
-import { createSupabaseBackendClient, isValidServiceRoleKey } from './supabaseClient.js'
+import { createSupabaseBackendClient, isValidPublishableKey, isValidServiceRoleKey } from './supabaseClient.js'
 import { createMysql10TableClient, isSupabaseUnreachableError } from './mysql10TableService.js'
 
 function wrapBuilderWithFallback(supaBuilder, mysqlClient, table) {
@@ -79,7 +79,7 @@ export function bootstrapSupabaseProduction(runtimeConfig, { mysqlPool = null } 
   }
   const publishableKey = runtimeConfig.supabasePublishableKey
   const serviceRoleKey = runtimeConfig.supabaseServiceRoleKey || supabase.serviceRoleKey || ''
-  if (!publishableKey?.startsWith('sb_publishable_') && !isValidServiceRoleKey(serviceRoleKey)) {
+  if (!isValidPublishableKey(publishableKey) && !isValidServiceRoleKey(serviceRoleKey)) {
     throw new Error('SUPABASE_PUBLISHABLE_KEY or SUPABASE_SERVICE_ROLE_KEY is required for Supabase mode.')
   }
 

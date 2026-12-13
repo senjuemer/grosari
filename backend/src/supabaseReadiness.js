@@ -14,8 +14,9 @@ export function createSupabaseReadiness({ supabase, supabasePublishableKey }, fe
           && createPublicKey({ key, format: 'jwk' }).asymmetricKeyType === 'ec')
       })(),
       (async () => {
+        const apiKey = supabasePublishableKey || supabase?.serviceRoleKey || ''
         const response = await fetchImpl(supabase.url + '/rest/v1/store?select=store_id&limit=0', {
-          headers: { apikey: supabasePublishableKey }, signal: AbortSignal.timeout(3500), redirect: 'error',
+          headers: { apikey: apiKey }, signal: AbortSignal.timeout(3500), redirect: 'error',
         })
         if (response.ok) {
           const data = await response.json().catch(() => null)

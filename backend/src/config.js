@@ -6,10 +6,10 @@ import { normalizeSupabaseSecretKey } from './supabaseClient.js'
 const BACKEND_MODES = new Set(['local', 'mysql', 'supabase'])
 
 export function readBackendConfig(environment = process.env) {
-  const backendMode = environment.BACKEND_MODE || 'mysql'
+  const backendMode = String(environment.BACKEND_MODE || 'mysql').trim()
   if (!BACKEND_MODES.has(backendMode)) throw new Error('BACKEND_MODE must be "local", "mysql", or "supabase".')
 
-  const nodeEnv = environment.NODE_ENV || 'development'
+  const nodeEnv = String(environment.NODE_ENV || 'development').trim() || 'development'
   const required = backendMode === 'mysql'
     ? [...(nodeEnv === 'production' ? ['JWT_SECRET'] : []), 'DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME']
     : backendMode === 'supabase'
@@ -20,14 +20,29 @@ export function readBackendConfig(environment = process.env) {
   const missing = required.filter((name) => (
     name === 'DB_PASSWORD'
       ? environment[name] === undefined
-      : !environment[name]
+      : !String(environment[name] || '').trim()
   ))
   if (missing.length) throw new Error(`Missing required environment variables: ${missing.join(', ')}`)
   if (environment.JWT_SECRET && Buffer.byteLength(environment.JWT_SECRET, 'utf8') < 32) {
     throw new Error('JWT_SECRET must be at least 32 bytes long.')
   }
-  const clientOrigins = (environment.CLIENT_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean)
-  if (nodeEnv === 'production' && clientOrigins.length === 0) {
+
+  const publicAppUrl = String(environment.PUBLIC_APP_URL || '').trim()
+  const clientOrigins = String(environment.CLIENT_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+  if (clientOrigins.length === 0 && publicAppUrl) {
+    try {
+      const parsedPublic = new URL(publicAppUrl)
+      if (['http:', 'https:'].includes(parsedPublic.protocol)) {
+        clientOrigins.push(parsedPublic.origin)
+      }
+    } catch {
+      /* ignore invalid PUBLIC_APP_URL for origin derivation */
+    }
+  }
+  if (nodeEnv === 'production' && clientOrigins.length === 0 && backendMode === 'mysql') {
     throw new Error('Set CLIENT_ORIGINS to the trusted frontend origin(s) in production.')
   }
 
@@ -46,8 +61,8 @@ export function readBackendConfig(environment = process.env) {
   if (backendMode === 'mysql' && resetEmailMode === 'smtp' && ((smtp.user && !smtp.password) || (!smtp.user && smtp.password))) throw new Error('Set both SMTP_USER and SMTP_PASSWORD, or leave both empty.')
   if (backendMode === 'mysql' && nodeEnv === 'production' && !environment.PUBLIC_APP_URL) throw new Error('Set PUBLIC_APP_URL to the public frontend URL in production.')
 
-  let supabaseUrl = environment.SUPABASE_URL || ''
-  let supabaseJwksUrl = environment.SUPABASE_JWKS_URL || ''
+  let supabaseUrl = String(environment.SUPABASE_URL || '').trim()
+  let supabaseJwksUrl = String(environment.SUPABASE_JWKS_URL || '').trim()
   if (backendMode === 'supabase') {
     try {
       const parsed = new URL(supabaseUrl)
@@ -66,22 +81,25 @@ export function readBackendConfig(environment = process.env) {
 
   const enableHostedBusinessOperations = environment.ENABLE_HOSTED_BUSINESS_OPERATIONS === 'true'
 
-  // In production supabase mode with business operations enabled, the
-  // publishable key is required so the backend can create user-scoped clients.
-  const supabasePublishableKey = environment.SUPABASE_PUBLISHABLE_KEY || ''
+  // In production supabase mode with business operations enabled, at least one
+  // valid publishable or service-role key is required.
+  const supabasePublishableKey = String(environment.SUPABASE_PUBLISHABLE_KEY || '').trim()
   const supabaseServiceRoleKey = normalizeSupabaseSecretKey(environment.SUPABASE_SERVICE_ROLE_KEY || '')
-  if (backendMode === 'supabase' && enableHostedBusinessOperations && !supabasePublishableKey) {
-    throw new Error('SUPABASE_PUBLISHABLE_KEY is required when hosted business operations are enabled.')
+  if (backendMode === 'supabase' && enableHostedBusinessOperations && !supabasePublishableKey && !supabaseServiceRoleKey) {
+    throw new Error('SUPABASE_PUBLISHABLE_KEY or SUPABASE_SERVICE_ROLE_KEY is required when hosted business operations are enabled.')
   }
+
+  const rawPort = Number(environment.PORT || 5000)
+  const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 5000
 
   return {
     backendMode,
     localPostgres: readLocalPostgresConfig(environment),
     localMysql: readLocalMysqlConfig(environment),
-    port: Number(environment.PORT || 5000),
+    port,
     nodeEnv,
     jwtSecret: environment.JWT_SECRET,
-    publicAppUrl: environment.PUBLIC_APP_URL || '',
+    publicAppUrl,
     resetEmailMode,
     smtp,
     clientOrigins,
@@ -110,11 +128,11 @@ export function readBackendConfig(environment = process.env) {
       twilioFromNumber: environment.TWILIO_FROM_NUMBER || '',
     },
     database: {
-      host: environment.DB_HOST || '',
+      host: String(environment.DB_HOST || '').trim(),
       port: Number(environment.DB_PORT || 3306),
-      user: environment.DB_USER || '',
+      user: String(environment.DB_USER || '').trim(),
       password: environment.DB_PASSWORD ?? '',
-      database: environment.DB_NAME || '',
+      database: String(environment.DB_NAME || '').trim(),
       waitForConnections: true,
       connectionLimit: Number(environment.DB_CONNECTION_LIMIT || 10),
       queueLimit: 0,

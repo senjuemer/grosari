@@ -17,6 +17,16 @@ export function normalizeSupabaseSecretKey(rawKey) {
   return key
 }
 
+export function isValidPublishableKey(rawKey) {
+  const key = String(rawKey || '').trim()
+  if (!key || key === 'your_publishable_key' || key === 'your_anon_key' || /service[_-]?role|secret/i.test(key)) {
+    return false
+  }
+  if (key.startsWith('sb_publishable_')) return key.length > 'sb_publishable_'.length
+  const parts = key.split('.')
+  return parts.length === 3 && parts.every((part) => part.length > 0)
+}
+
 export function isValidServiceRoleKey(rawKey) {
   const key = normalizeSupabaseSecretKey(rawKey)
   if (!key || key === 'sb_secret_YOUR_SECRET_KEY' || key === 'your_service_role_key_here') {

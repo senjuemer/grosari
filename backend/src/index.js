@@ -31,7 +31,11 @@ try {
     app.locals.databaseStatus = 'local_only'
     console.log('Local development mode configured. External database and cloud sync connections are disabled.')
   } else {
-    console.log('Supabase mode configured. Hosted writes and synchronization are disabled.')
+    console.log(
+      app.locals.databaseStatus === 'ready'
+        ? `Supabase mode configured and ready${app.locals.mysql10TablePool ? ' (with local MySQL offline fallback)' : ' (cloud-only)'}.`
+        : 'Supabase mode configured. Hosted writes and synchronization are disabled.',
+    )
     if (localPostgres) {
       const result = await localPostgres.check()
       console.log(JSON.stringify({ event: 'local_database_probe', ...result }))

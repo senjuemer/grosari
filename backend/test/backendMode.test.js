@@ -214,5 +214,41 @@ describe('backend mode configuration', () => {
       await once(server, 'close')
     }
   })
+
+  test('Render production Supabase mode starts cleanly without CLIENT_ORIGINS, JWT_SECRET, or DB_HOST and skips MySQL pool', async () => {
+    const renderConfig = readBackendConfig({
+      NODE_ENV: 'production',
+      BACKEND_MODE: 'supabase',
+      SUPABASE_URL: 'https://project.invalid',
+      SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture',
+      PUBLIC_APP_URL: 'https://grosari.vercel.app/login',
+      PORT: '10000',
+    })
+    assert.equal(renderConfig.port, 10000)
+    assert.equal(renderConfig.database.host, '')
+    assert.deepEqual(renderConfig.clientOrigins, ['https://grosari.vercel.app'])
+
+    const bareConfig = readBackendConfig({
+      NODE_ENV: 'production',
+      BACKEND_MODE: 'supabase',
+      SUPABASE_URL: 'https://project.invalid',
+      SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture',
+      PORT: '10000',
+    })
+    assert.deepEqual(bareConfig.clientOrigins, [])
+
+    const renderApp = createApp(bareConfig)
+    assert.equal(renderApp.locals.mysql10TablePool, null)
+    const server = renderApp.listen(0, '0.0.0.0')
+    await once(server, 'listening')
+    try {
+      const health = await requestJson(server, '/api/health')
+      assert.equal(health.status, 200)
+      assert.equal(health.body.status, 'ok')
+    } finally {
+      server.close()
+      await once(server, 'close')
+    }
+  })
 })
 

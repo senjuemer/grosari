@@ -13,6 +13,7 @@ import { createSupabaseReadiness } from './supabaseReadiness.js'
 import { createOtpAuthRouter } from './routes/otpAuthRouter.js'
 import { createMysql10TableClient, createMysqlDatabasePool } from './mysql10TableService.js'
 import { createMysqlAuthStack } from './supabaseAuthStack.js'
+import { isValidPublishableKey, isValidServiceRoleKey } from './supabaseClient.js'
 import { createTtlCache } from './utils/ttlCache.js'
 import { createResourceWriteQueue } from './utils/storeWriteQueue.js'
 import { randomUUID } from 'node:crypto'
@@ -58,7 +59,9 @@ export function createApp(runtimeConfig = config) {
 
   let diagnosticRouter = runtimeConfig.supabaseDiagnosticRouter
   let hosted, checkHosted
-  if (runtimeConfig.backendMode === 'supabase' && ['production', 'development'].includes(runtimeConfig.nodeEnv) && (runtimeConfig.supabasePublishableKey || runtimeConfig.supabaseServiceRoleKey)) {
+  const hasHostedSupabaseCredentials = isValidPublishableKey(runtimeConfig.supabasePublishableKey)
+    || isValidServiceRoleKey(runtimeConfig.supabaseServiceRoleKey)
+  if (runtimeConfig.backendMode === 'supabase' && ['production', 'development'].includes(runtimeConfig.nodeEnv) && hasHostedSupabaseCredentials) {
     hosted = bootstrapSupabaseProduction(runtimeConfig, { mysqlPool })
     diagnosticRouter = hosted.diagnosticRouter
     checkHosted = runtimeConfig.readinessCheck || createSupabaseReadiness(runtimeConfig)
