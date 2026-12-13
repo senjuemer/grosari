@@ -66,6 +66,15 @@ export function buildAvatarObjectPath(storeId, userId, mime, uniqueId = Date.now
   return `${storeId}/avatars/${userId}/avatar-${cleanUid}.${extFromMime(mime)}`
 }
 
+function toDbId(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
+  if (typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value.trim())) {
+    const n = Number(value.trim())
+    return Number.isSafeInteger(n) ? n : value.trim()
+  }
+  return value
+}
+
 export async function cacheAvatarLocally({ storeId, userId, avatarPath, dataUrl }) {
   if (!storeId || !userId || !dataUrl) return
   try {
@@ -165,16 +174,16 @@ export async function uploadUserAvatar({
       throw new Error(uploadError.message || 'Could not upload profile picture.')
     }
 
-    if (typeof client?.rpc === 'function') {
-      const { error: rpcError } = await client.rpc('update_user_avatar', {
-        target_store: user.storeId,
-        target_user: subjectId,
-        new_avatar_path: objectPath,
-      })
-      if (rpcError) {
+    if (typeof client?.from === 'function') {
+      const { error: dbError } = await client
+        .from('users')
+        .update({ profile_picture: objectPath, updated_at: new Date().toISOString() })
+        .eq('user_id', toDbId(subjectId))
+        .eq('store_id', toDbId(user.storeId))
+      if (dbError) {
         // Best-effort cleanup if DB update fails
         await client.storage.from(AVATAR_BUCKET).remove([objectPath]).catch(() => {})
-        throw new Error(rpcError.message || 'Could not save profile picture reference.')
+        throw new Error(dbError.message || 'Could not save profile picture reference.')
       }
     }
 
@@ -232,14 +241,14 @@ export async function deleteUserAvatar({
         throw new Error(removeError.message || 'Could not delete photo from storage.')
       }
     }
-    if (typeof client.rpc === 'function') {
-      const { error: rpcError } = await client.rpc('update_user_avatar', {
-        target_store: user.storeId,
-        target_user: subjectId,
-        new_avatar_path: null,
-      })
-      if (rpcError) {
-        throw new Error(rpcError.message || 'Could not clear profile picture reference.')
+    if (typeof client.from === 'function') {
+      const { error: dbError } = await client
+        .from('users')
+        .update({ profile_picture: null, updated_at: new Date().toISOString() })
+        .eq('user_id', toDbId(subjectId))
+        .eq('store_id', toDbId(user.storeId))
+      if (dbError) {
+        throw new Error(dbError.message || 'Could not clear profile picture reference.')
       }
     }
   }
@@ -298,14 +307,18 @@ export function useUserProfile(user, client = supabase) {
     if (!isLocalOnlyMode() && isOnline && client?.from) {
       try {
         const { data, error } = await client
-          .from('profiles')
-          .select('display_name, mobile_number, avatar_path')
-          .eq('user_id', user.id)
+          .from('users')
+          .select('first_name, last_name, mobile_number, profile_picture')
+          .eq('user_id', toDbId(user.id))
           .maybeSingle()
         if (!error && data) {
-          if (data.display_name) nextDisplayName = data.display_name
-          if (data.mobile_number) nextMobile = data.mobile_number
-          nextAvatarPath = data.avatar_path || null
+          const full = formatFullName({ firstName: data.first_name, lastName: data.last_name })
+          if (full) nextDisplayName = full
+          if (data.mobile_number) {
+            const digits = String(data.mobile_number)
+            nextMobile = digits.startsWith('+') ? digits : `+${digits}`
+          }
+          nextAvatarPath = data.profile_picture || null
         }
       } catch {
         /* retain cached / mocked profile */

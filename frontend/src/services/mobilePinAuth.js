@@ -13,7 +13,61 @@ const PBKDF2_ITERATIONS = 100_000
 const AUTH_DEVICE_ID_KEY = 'grosari:auth-device-id:v1'
 const PIN_LOCKOUT_PREFIX = 'grosari:pin-lockout:v1:'
 const ACTIVE_PIN_LOCKOUT_KEY = 'grosari:active-pin-lockout:v1'
+const API_SESSION_TOKEN_KEY = 'grosari:api-token'
 let memoryFallbackDeviceId = ''
+let memoryFallbackApiToken = ''
+
+export function getApiSessionToken() {
+  try {
+    const token = globalThis.sessionStorage?.getItem(API_SESSION_TOKEN_KEY)
+    return token && token.trim() ? token.trim() : (memoryFallbackApiToken || null)
+  } catch {
+    return memoryFallbackApiToken || null
+  }
+}
+
+export function setApiSessionToken(token) {
+  const clean = typeof token === 'string' && token.trim() ? token.trim() : ''
+  memoryFallbackApiToken = clean
+  try {
+    if (!clean) {
+      globalThis.sessionStorage?.removeItem(API_SESSION_TOKEN_KEY)
+    } else {
+      globalThis.sessionStorage?.setItem(API_SESSION_TOKEN_KEY, clean)
+    }
+  } catch {
+    /* ignore storage limits */
+  }
+}
+
+export function clearApiSessionToken() {
+  setApiSessionToken('')
+}
+
+function mapBackendUserProfile(userRow, storeRow = null) {
+  if (!userRow) return null
+  const firstName = normalizeNamePart(userRow.first_name)
+  const lastName = normalizeNamePart(userRow.last_name)
+  const storeRole = userRow.role === 'owner' ? 'owner' : 'cashier'
+  const storeId = userRow.store_id != null ? String(userRow.store_id) : null
+  const storeName = storeRow?.store_name || 'Grosari Store'
+  return {
+    id: String(userRow.user_id ?? userRow.id),
+    mobileNumber: normalizePhMobile(userRow.mobile_number) || userRow.mobile_number || '',
+    firstName,
+    lastName,
+    displayName: formatFullName({ firstName, lastName }),
+    avatarPath: userRow.profile_picture || null,
+    storeId,
+    storeName,
+    storeRole,
+    role: storeRole === 'owner' ? 'admin' : 'cashier',
+    memberships: storeId ? [{ storeId, storeRole, storeName }] : [],
+    needsOnboarding: storeId == null,
+    apiAuthenticated: true,
+    offlineAuthenticated: false,
+  }
+}
 
 export function formatCountdownMMSS(remainingMs = 0) {
   const totalSeconds = Math.max(0, Math.ceil(Number(remainingMs || 0) / 1000))
@@ -664,16 +718,40 @@ export async function signUpWithMobilePin({
   if (!normalized) throw new Error('Enter a valid Philippine mobile number (+639XXXXXXXXX).')
   if (!isValidPin(pin)) throw new Error('PIN must be exactly 6 numeric digits.')
 
-  if (!isLocalOnlyMode() || !client?.isLocalStub) {
-    throw new Error('Mobile/PIN registration is only available in local-only mode.')
-  }
-
   let activeToken = verificationToken
   if (!activeToken && otpCode) {
     const otpResult = await verifyOtpCode({ mobileNumber: normalized, code: otpCode, purpose: 'signup', fetchImpl })
     activeToken = otpResult.verificationToken
   }
   if (!activeToken) throw new Error('Verify your mobile number with the 6-digit OTP first.')
+
+  if (!isLocalOnlyMode()) {
+    const response = await fetchImpl(`${getApiBaseUrl()}/api/auth/mobile/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        storeName: cleanStoreName,
+        firstName: cleanFirstName || cleanOwnerName.split(/\s+/)[0] || cleanOwnerName,
+        lastName: cleanLastName || cleanOwnerName.split(/\s+/).slice(1).join(' ') || cleanOwnerName,
+        mobileNumber: normalized,
+        pin,
+        verificationToken: activeToken,
+      }),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || !data?.user) {
+      throw new Error(data.message || 'Could not complete registration. Please try again.')
+    }
+    if (data.token) setApiSessionToken(data.token)
+    const profile = mapBackendUserProfile(data.user, data.store)
+    await saveOfflinePinCredential({ mobileNumber: normalized, pin, userProfile: profile }).catch(() => {})
+    return profile
+  }
+
+  if (!client?.isLocalStub) {
+    throw new Error('Mobile/PIN registration is only available in local-only mode.')
+  }
+
   await verifyOtpVerificationToken({
     mobileNumber: normalized,
     purpose: 'signup',
@@ -763,6 +841,47 @@ export async function loginWithMobilePin({
     throw createPinLockoutError({ lockedUntil: lockout.lockedUntil, now })
   }
 
+  if (!isLocalOnlyMode() && typeof fetchImpl === 'function' && !shouldSkipDefaultTestFetch(fetchImpl)) {
+    let response = null
+    try {
+      response = await fetchImpl(`${getApiBaseUrl()}/api/auth/pin/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mobileNumber: normalized, pin, deviceId }),
+      })
+    } catch {
+      response = null
+    }
+
+    if (response) {
+      const data = await response.json().catch(() => ({}))
+      if (response.ok && data?.verified && data?.user) {
+        clearStoredLockout(normalized, deviceId)
+        if (data.token) setApiSessionToken(data.token)
+        const profile = mapBackendUserProfile(data.user, data.store)
+        await saveOfflinePinCredential({ mobileNumber: normalized, pin, userProfile: profile }).catch(() => {})
+        return { mode: 'supabase', user: profile, token: data.token || null, mobileNumber: normalized }
+      }
+      if (response.status === 429 || data?.locked) {
+        const lockedUntil = Number(data?.lockedUntil) || (now + LOCKOUT_DURATION_MS)
+        writeStoredLockout(normalized, deviceId, { failedAttempts: LOCKOUT_MAX_ATTEMPTS, lockedUntil, now })
+        throw createPinLockoutError({ lockedUntil, now, message: data?.message })
+      }
+      if (response.status === 401 || response.status === 400) {
+        const failedAttempts = Number(data?.failedAttempts || lockout.failedAttempts + 1)
+        writeStoredLockout(normalized, deviceId, { failedAttempts, lockedUntil: 0, now })
+        const remaining = Number(data?.remainingAttempts ?? Math.max(0, LOCKOUT_MAX_ATTEMPTS - failedAttempts))
+        throw Object.assign(new Error(data?.message || `Incorrect 6-digit PIN. ${remaining} attempt${remaining === 1 ? '' : 's'} left.`), {
+          failedAttempts,
+          remainingAttempts: remaining,
+        })
+      }
+      if (response.status === 403 || response.status === 404) {
+        throw new Error(data?.message || 'Unable to sign in with this mobile number.')
+      }
+    }
+  }
+
   const offlineUser = await verifyOfflinePinLogin({ mobileNumber: normalized, pin, deviceId, now, fetchImpl })
   return { mode: 'offline', user: offlineUser, mobileNumber: normalized }
 }
@@ -771,6 +890,7 @@ export async function resetPinWithOtp({
   mobileNumber,
   verificationToken,
   newPin,
+  deviceId = getAuthDeviceId(),
   fetchImpl = globalThis.fetch,
 } = {}) {
   const normalized = normalizePhMobile(mobileNumber)
@@ -779,7 +899,18 @@ export async function resetPinWithOtp({
   if (!verificationToken) throw new Error('Verify your mobile OTP code first.')
 
   if (!isLocalOnlyMode()) {
-    throw new Error('PIN recovery is only available in local-only mode.')
+    const response = await fetchImpl(`${getApiBaseUrl()}/api/auth/mobile/reset-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mobileNumber: normalized, newPin, verificationToken, deviceId }),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || !data?.reset) {
+      throw new Error(data.message || 'Could not update PIN.')
+    }
+    clearStoredLockout(normalized, deviceId)
+    await resetOfflinePinCredential({ mobileNumber: normalized, pin: newPin }).catch(() => {})
+    return { reset: true, mobileNumber: normalized }
   }
 
   if (!await db.localPinAuth.get(normalized)) {

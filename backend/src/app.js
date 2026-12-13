@@ -11,6 +11,8 @@ import { createScannerRouter } from './routes/scannerRouter.js'
 import { createCatalogWrites } from './routes/catalogWrites.js'
 import { createSupabaseReadiness } from './supabaseReadiness.js'
 import { createOtpAuthRouter } from './routes/otpAuthRouter.js'
+import { createMysql10TableClient, createMysqlDatabasePool } from './mysql10TableService.js'
+import { createMysqlAuthStack } from './supabaseAuthStack.js'
 import { createTtlCache } from './utils/ttlCache.js'
 import { createResourceWriteQueue } from './utils/storeWriteQueue.js'
 import { randomUUID } from 'node:crypto'
@@ -39,20 +41,45 @@ export function createApp(runtimeConfig = config) {
   app.locals.backendMode = runtimeConfig.backendMode
   app.locals.readCache = readCache
   app.locals.writeQueue = writeQueue
+  let mysqlPool = runtimeConfig.mysqlPool || null
+  let ownsMysqlPool = false
+  if (
+    !mysqlPool
+    && ['supabase', 'mysql'].includes(runtimeConfig.backendMode)
+    && runtimeConfig.nodeEnv !== 'test'
+    && runtimeConfig.database?.host
+    && runtimeConfig.database?.database
+  ) {
+    mysqlPool = createMysqlDatabasePool(runtimeConfig.database)
+    ownsMysqlPool = true
+  }
+  app.locals.mysql10TablePool = mysqlPool
+  app.locals.ownsMysql10TablePool = ownsMysqlPool
+
   let diagnosticRouter = runtimeConfig.supabaseDiagnosticRouter
   let hosted, checkHosted
-  if (runtimeConfig.backendMode === 'supabase' && ['production', 'development'].includes(runtimeConfig.nodeEnv) && runtimeConfig.supabasePublishableKey) {
-    hosted = bootstrapSupabaseProduction(runtimeConfig)
+  if (runtimeConfig.backendMode === 'supabase' && ['production', 'development'].includes(runtimeConfig.nodeEnv) && (runtimeConfig.supabasePublishableKey || runtimeConfig.supabaseServiceRoleKey)) {
+    hosted = bootstrapSupabaseProduction(runtimeConfig, { mysqlPool })
     diagnosticRouter = hosted.diagnosticRouter
     checkHosted = runtimeConfig.readinessCheck || createSupabaseReadiness(runtimeConfig)
   } else if (runtimeConfig.backendMode === 'supabase' && runtimeConfig.readinessCheck) {
     checkHosted = runtimeConfig.readinessCheck
+  } else if (runtimeConfig.backendMode === 'mysql' && mysqlPool) {
+    const mysqlClientFactory = () => createMysql10TableClient({ pool: mysqlPool, defaultSyncStatus: 'pending' })
+    hosted = {
+      authStack: createMysqlAuthStack({ runtimeConfig, queryClientFactory: mysqlClientFactory }),
+      clientFactory: mysqlClientFactory,
+      primaryClientFactory: null,
+    }
   }
+  app.locals.supabaseSyncClientFactory = hosted?.primaryClientFactory || null
   app.locals.databaseStatus = runtimeConfig.backendMode === 'mysql'
     ? 'starting'
     : runtimeConfig.backendMode === 'local'
       ? 'local_only'
-      : 'supabase_not_integrated'
+      : hosted
+        ? 'ready'
+        : 'supabase_not_integrated'
 
   if (runtimeConfig.nodeEnv === 'production') {
     app.set('trust proxy', 1)
@@ -69,6 +96,7 @@ export function createApp(runtimeConfig = config) {
       return compression.filter(request, response)
     },
   }))
+  app.use(['/api/stores/:storeId/gcash-qr', '/api/stores/:storeId/users/:userId/avatar'], express.json({ limit: '3mb', strict: true }))
   app.use(express.json({ limit: '10kb', strict: true }))
   app.use(cookieParser())
 
@@ -161,9 +189,17 @@ export function createApp(runtimeConfig = config) {
   }
   if (hosted) {
     app.use('/api', createStoreReads({ ...hosted, readCache }))
+    app.use('/api', createCatalogWrites({ ...hosted, readCache, writeQueue }))
+    app.use('/api', createSyncRouter({
+      ...hosted,
+      mysqlPool,
+      supabaseSyncClientFactory: hosted.primaryClientFactory || null,
+      readCache,
+      writeQueue,
+    }))
     app.use('/api', createScannerRouter({ ...hosted, readCache }))
   }
-  app.use('/api', createOtpAuthRouter(runtimeConfig))
+  app.use('/api', createOtpAuthRouter(runtimeConfig, { mysqlPool }))
   app.use('/api/auth', (_request, response) => response.status(503).json({
     message: 'Legacy email/password authentication routes are unavailable and disabled. Use a Philippine mobile number, 6-digit PIN, and OTP verification.',
   }))

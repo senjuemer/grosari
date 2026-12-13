@@ -1,0 +1,305 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import express from 'express'
+import { fromDbPhMobile, toDbPhMobile } from '../src/utils/phMobile.js'
+import { isValidServiceRoleKey, normalizeSupabaseSecretKey } from '../src/supabaseClient.js'
+import {
+  executePosCheckout,
+  hashPinHex,
+  resolveManilaDateBounds,
+  sanitizeProductRow,
+  sanitizeSaleRow,
+  sanitizeUserRow,
+  verifyPinHex,
+} from '../src/supabase10TableService.js'
+import { createStoreReads } from '../src/routes/storeReads.js'
+import { createOtpAuthRouter } from '../src/routes/otpAuthRouter.js'
+
+test('converts +639XXXXXXXXX to 12-digit BIGINT 639XXXXXXXXX and back', () => {
+  assert.equal(toDbPhMobile('+639171234567'), 639171234567)
+  assert.equal(toDbPhMobile('09171234567'), 639171234567)
+  assert.equal(toDbPhMobile(639171234567), 639171234567)
+  assert.equal(fromDbPhMobile(639171234567), '+639171234567')
+  assert.equal(fromDbPhMobile('639171234567'), '+639171234567')
+  assert.equal(toDbPhMobile('invalid'), null)
+  assert.equal(fromDbPhMobile(null), null)
+})
+
+test('normalizes concatenated placeholder sb_secret_ keys and validates legacy service_role JWTs', () => {
+  const realPart = ['sb', 'secret', 'fixtureKeyValue0001'].join('_')
+  const mixed = `${['sb', 'secret', 'YOUR_SECRET_KEY'].join('_')}${realPart}`
+  assert.equal(normalizeSupabaseSecretKey(mixed), realPart)
+  assert.equal(isValidServiceRoleKey(mixed), true)
+  const legacyPayload = Buffer.from(JSON.stringify({ role: 'service_role' })).toString('base64url')
+  assert.equal(isValidServiceRoleKey(`header.${legacyPayload}.sig`), true)
+  assert.equal(isValidServiceRoleKey('sb_publishable_123'), false)
+})
+
+test('executePosCheckout writes pos, sales, decrements inventory, records sync, and strips cashier costs', async () => {
+  const state = {
+    products: [{ product_id: 101, store_id: 10, name: 'Pancit Canton', unit_label: 'Pack', conversion_factor: 1, purchase_cost: 11, selling_price: 15 }],
+    pos: [],
+    sales: [],
+    inventory: [{ inventory_id: 1, product_id: 101, store_id: 10, quantity: 12, reorder_level: 2 }],
+    sync: [],
+    utang: [],
+  }
+  const client = {
+    from(table) {
+      const filters = []
+      let payload = null
+      let op = 'select'
+      const builder = {
+        select() { return builder },
+        insert(row) { op = 'insert'; payload = row; return builder },
+        update(row) { op = 'update'; payload = row; return builder },
+        eq(col, val) { filters.push([col, val]); return builder },
+        in(col, vals) { filters.push([col, vals]); return builder },
+        limit() { return builder },
+        maybeSingle() {
+          if (table === 'pos') {
+            const match = state.pos.find((r) => filters.every(([c, v]) => r[c] === v)) || null
+            return Promise.resolve({ data: match, error: null })
+          }
+          if (table === 'inventory') {
+            const match = state.inventory.find((r) => filters.every(([c, v]) => r[c] === v)) || null
+            return Promise.resolve({ data: match, error: null })
+          }
+          return Promise.resolve({ data: null, error: null })
+        },
+        single() {
+          if (op === 'insert') {
+            if (table === 'pos') {
+              const row = { pos_id: state.pos.length + 1, ...payload }
+              state.pos.push(row)
+              return Promise.resolve({ data: row, error: null })
+            }
+            if (table === 'sales') {
+              const row = { sale_id: state.sales.length + 1, ...payload }
+              state.sales.push(row)
+              return Promise.resolve({ data: row, error: null })
+            }
+            if (table === 'utang') {
+              const row = { utang_id: state.utang.length + 1, ...payload }
+              state.utang.push(row)
+              return Promise.resolve({ data: row, error: null })
+            }
+            if (table === 'sync') {
+              const row = { sync_id: state.sync.length + 1, ...payload }
+              state.sync.push(row)
+              return Promise.resolve({ data: row, error: null })
+            }
+          }
+          if (op === 'update' && table === 'inventory') {
+            const idx = state.inventory.findIndex((r) => filters.every(([c, v]) => r[c] === v))
+            if (idx >= 0) Object.assign(state.inventory[idx], payload)
+            return Promise.resolve({ data: state.inventory[idx] || null, error: null })
+          }
+          return Promise.resolve({ data: null, error: null })
+        },
+        then(resolve, reject) {
+          if (op === 'insert' && table === 'sync') {
+            state.sync.push({ sync_id: state.sync.length + 1, ...payload })
+            return Promise.resolve({ data: null, error: null }).then(resolve, reject)
+          }
+          if (op === 'update' && table === 'inventory') {
+            const idx = state.inventory.findIndex((r) => filters.every(([c, v]) => r[c] === v))
+            if (idx >= 0) Object.assign(state.inventory[idx], payload)
+            return Promise.resolve({ data: state.inventory[idx] ? [state.inventory[idx]] : [], error: null }).then(resolve, reject)
+          }
+          if (table === 'products') {
+            return Promise.resolve({ data: state.products, error: null }).then(resolve, reject)
+          }
+          if (table === 'inventory') {
+            return Promise.resolve({ data: state.inventory, error: null }).then(resolve, reject)
+          }
+          return Promise.resolve({ data: null, error: null }).then(resolve, reject)
+        },
+      }
+      return builder
+    },
+  }
+
+  const outcome = await executePosCheckout(client, {
+    storeId: '10',
+    userId: '5',
+    role: 'cashier',
+    items: [{
+      product_id: 101,
+      name: 'Pancit Canton',
+      unit_label: 'Pack',
+      quantity: 2,
+      conversion_factor: 1,
+      unit_price: 15,
+      base_unit_cost: 11,
+    }],
+    paymentMethod: 'cash',
+    amountTendered: 50,
+  })
+
+  assert.equal(outcome.status, 'applied')
+  assert.equal(state.pos.length, 1)
+  assert.deepEqual(state.pos[0], { pos_id: 1, store_id: 10, user_id: 5, product_id: 101 })
+  assert.equal(state.sales.length, 1)
+  assert.equal(state.sales[0].pos_id, 1)
+  assert.equal(state.sales[0].status, 'completed')
+  assert.equal(state.inventory[0].quantity, 10)
+  assert.equal(state.sync.length, 1)
+  assert.equal(state.sync[0].entity_type, 'sale')
+  assert.equal(state.sync[0].status, 'synced')
+
+  const cashierProd = sanitizeProductRow({ product_id: 101, store_id: 10, name: 'Test', purchase_cost: 11, selling_price: 15 }, 'cashier')
+  assert.equal(cashierProd.purchase_cost, undefined)
+  const cashierSale = sanitizeSaleRow(state.sales[0], 'cashier')
+  assert.equal(cashierSale.base_unit_cost_snapshot, undefined)
+  const ownerSale = sanitizeSaleRow(state.sales[0], 'owner')
+  assert.equal(ownerSale.base_unit_cost_snapshot, 11)
+})
+
+test('Dashboard and Reports KPIs filter completed sales in Asia/Manila and strip cashier cost fields', async () => {
+  const bounds = resolveManilaDateBounds({ preset: 'today', now: new Date('2026-03-10T16:30:00.000Z') })
+  assert.equal(bounds.startKey, '2026-03-11')
+  assert.equal(bounds.endKey, '2026-03-11')
+
+  const rolesByToken = { owner: 'owner', cashier: 'cashier' }
+  const authStack = {
+    requireSupabaseAuth: (req, _res, next) => {
+      const token = req.get('authorization')?.replace('Bearer ', '')
+      req.supabaseAuth = { userId: token === 'owner' ? '1' : '2', role: 'authenticated' }
+      next()
+    },
+    requireStoreMembership: (_src) => (_req, _res, next) => next(),
+    requireStorePermission: (_src, _perm) => (req, _res, next) => {
+      const token = req.get('authorization')?.replace('Bearer ', '')
+      req.storeAuthorization = { storeId: '10', role: rolesByToken[token] || 'cashier', status: 'active' }
+      next()
+    },
+  }
+  const rowsByTable = {
+    sales: [
+      { sale_id: 1, pos_id: 1, receipt_number: 'R-1', total_amount: 100, base_unit_cost_snapshot: 60, base_quantity: 1, status: 'completed', pos: { store_id: 10, user_id: 1, product_id: 101 } },
+      { sale_id: 2, pos_id: 1, receipt_number: 'R-2', total_amount: 500, base_unit_cost_snapshot: 300, base_quantity: 1, status: 'voided', pos: { store_id: 10, user_id: 1, product_id: 101 } },
+    ],
+    products: [{ product_id: 101, store_id: 10, name: 'Rice', purchase_cost: 60, selling_price: 100 }],
+    inventory: [{ inventory_id: 1, product_id: 101, store_id: 10, quantity: 3, reorder_level: 5 }],
+  }
+  const clientFactory = async () => ({
+    from(table) {
+      const filters = []
+      const builder = {
+        select() { return builder },
+        eq(c, v) { filters.push([c, v]); return builder },
+        gte() { return builder },
+        lte() { return builder },
+        then(resolve, reject) {
+          let rows = rowsByTable[table] || []
+          if (table === 'sales') {
+            rows = rows.filter((r) => !filters.some(([c, v]) => c === 'status' && r.status !== v))
+          }
+          return Promise.resolve({ data: rows, error: null }).then(resolve, reject)
+        },
+      }
+      return builder
+    },
+  })
+
+  const app = express()
+  app.use('/api', createStoreReads({ authStack, clientFactory }))
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  try {
+    const ownerRes = await fetch(`${baseUrl}/api/stores/10/reports/kpis?preset=today`, { headers: { Authorization: 'Bearer owner' } })
+    const ownerJson = await ownerRes.json()
+    assert.equal(ownerJson.timezone, 'Asia/Manila')
+    assert.equal(ownerJson.kpis.totalSales, 100)
+    assert.equal(ownerJson.kpis.grossProfit, 40)
+    assert.equal(ownerJson.kpis.lowStockCount, 1)
+
+    const cashierRes = await fetch(`${baseUrl}/api/stores/10/reports/kpis?preset=today`, { headers: { Authorization: 'Bearer cashier' } })
+    const cashierJson = await cashierRes.json()
+    assert.equal(cashierJson.kpis.totalSales, 100)
+    assert.equal(cashierJson.kpis.grossProfit, undefined)
+    assert.equal(cashierJson.sales[0].base_unit_cost_snapshot, undefined)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('otpAuthRouter enforces 5-attempt 03:00 lockout against users table and strips pin_hash_hex', async () => {
+  let now = 1_700_000_000_000
+  const pinHash = hashPinHex('123456', 42)
+  assert.equal(verifyPinHex('123456', pinHash, 42), true)
+  const sanitized = sanitizeUserRow({ user_id: 42, store_id: 10, mobile_number: 639171234567, role: 'owner', status: 'active', pin_hash_hex: pinHash })
+  assert.equal(sanitized.pin_hash_hex, undefined)
+  assert.equal(sanitized.mobile_number, '+639171234567')
+
+  const dbClient = {
+    from(table) {
+      const builder = {
+        select() { return builder },
+        eq() { return builder },
+        maybeSingle() {
+          if (table === 'users') {
+            return Promise.resolve({
+              data: { user_id: 42, store_id: 10, mobile_number: 639171234567, first_name: 'Maria', last_name: 'Santos', role: 'owner', status: 'active', pin_hash_hex: pinHash },
+              error: null,
+            })
+          }
+          if (table === 'store') {
+            return Promise.resolve({ data: { store_id: 10, store_name: 'Aling Nena Store', contact_number: 639171234567 }, error: null })
+          }
+          return Promise.resolve({ data: null, error: null })
+        },
+      }
+      return builder
+    },
+  }
+
+  const app = express()
+  app.use('/api', express.json(), createOtpAuthRouter({
+    backendMode: 'supabase',
+    otp: { tokenSecret: 'test-signing-secret-0123456789abcdef' },
+    supabase: { issuer: 'https://grosari.local', audience: 'authenticated' },
+  }, {
+    supabaseClient: dbClient,
+    clock: () => now,
+  }))
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  try {
+    for (let i = 1; i <= 4; i++) {
+      const res = await fetch(`${baseUrl}/api/auth/pin/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mobileNumber: '+639171234567', pin: '000000', deviceId: 'dev-1' }),
+      })
+      assert.equal(res.status, 401)
+    }
+    const lockRes = await fetch(`${baseUrl}/api/auth/pin/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mobileNumber: '+639171234567', pin: '000000', deviceId: 'dev-1' }),
+    })
+    assert.equal(lockRes.status, 429)
+    const lockBody = await lockRes.json()
+    assert.equal(lockBody.formattedCountdown, '03:00')
+
+    now += 180_000
+    const okRes = await fetch(`${baseUrl}/api/auth/pin/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mobileNumber: '+639171234567', pin: '123456', deviceId: 'dev-1' }),
+    })
+    assert.equal(okRes.status, 200)
+    const okBody = await okRes.json()
+    assert.equal(okBody.verified, true)
+    assert.equal(okBody.user.mobile_number, '+639171234567')
+    assert.equal(okBody.user.pin_hash_hex, undefined)
+    assert.ok(typeof okBody.token === 'string' && okBody.token.split('.').length === 3)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})

@@ -2,14 +2,14 @@ import {
   CASHIER_PERMISSIONS,
   OWNER_PERMISSIONS,
 } from './storeAuthorization.js'
+import { isSupportedEntityId } from './supabaseClient.js'
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const KNOWN_ROLES = new Set(['owner', 'cashier'])
 const KNOWN_PERMISSIONS = new Set([...OWNER_PERMISSIONS])
 
-function assertUuid(value, label) {
-  if (typeof value !== 'string' || !UUID_PATTERN.test(value)) {
-    throw new TypeError(`${label} must be a valid UUID.`)
+function assertEntityId(value, label) {
+  if (!isSupportedEntityId(value)) {
+    throw new TypeError(`${label} must be a valid ID.`)
   }
 }
 
@@ -39,8 +39,8 @@ export function createSupabaseAuthorizationRepository({ queries } = {}) {
 
   return {
     async getStoreAccess({ userId, storeId, request }) {
-      assertUuid(userId, 'userId')
-      assertUuid(storeId, 'storeId')
+      assertEntityId(userId, 'userId')
+      assertEntityId(storeId, 'storeId')
 
       const membershipArgs = request ? { userId, storeId, request } : { userId, storeId }
       const storeArgs = request ? { storeId, request } : { storeId }

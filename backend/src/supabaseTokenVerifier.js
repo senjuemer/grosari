@@ -1,6 +1,6 @@
 import { jwtVerify } from 'jose'
+import { isSupportedEntityId } from './supabaseClient.js'
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 // Supabase TEST currently uses an ECC P-256 signing key. Keep the default
 // narrow: RS256/HS256/none are rejected unless a caller explicitly approves a
 // different algorithm list for a separate project.
@@ -69,8 +69,8 @@ export function createSupabaseTokenVerifier({
     if (typeof payload.exp !== 'number') {
       throw new SupabaseTokenError('Access token expiration is required.')
     }
-    if (typeof payload.sub !== 'string' || !UUID_PATTERN.test(payload.sub)) {
-      throw new SupabaseTokenError('Access token subject must be a valid user UUID.')
+    if (!isSupportedEntityId(payload.sub)) {
+      throw new SupabaseTokenError('Access token subject must be a valid user ID.')
     }
     if (payload.role !== 'authenticated') {
       throw new SupabaseTokenError('Only authenticated user tokens are accepted.')

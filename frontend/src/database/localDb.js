@@ -206,8 +206,11 @@ export async function saveCart(cart, user) {
 }
 
 function requireStoreId(storeId) {
-  if (typeof storeId !== 'string' || !storeId.trim()) throw new Error('A verified store is required for shared local data.')
-  return storeId
+  const normalized = typeof storeId === 'number' && Number.isSafeInteger(storeId) && storeId > 0
+    ? String(storeId)
+    : typeof storeId === 'string' ? storeId.trim() : ''
+  if (!normalized) throw new Error('A verified store is required for shared local data.')
+  return normalized
 }
 
 export async function getStoreScopedRecords(tableName, storeId) {

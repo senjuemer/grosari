@@ -1,35 +1,34 @@
 import { supabase } from './supabase'
 
-const tables = {
-  categories: ['product_categories', 'id,name,store_id,archived_at'],
-  products: ['products', 'id,store_id,category_id,name,description,image_path,updated_at,archived_at'],
-  variants: ['product_variants', 'id,store_id,product_id,base_unit_id,sku,name,reorder_level,archived_at'],
-  units: ['units_of_measure', 'id,store_id,code,name,fractional'],
-  productUnits: ['product_units', 'id,store_id,variant_id,unit_id,factor,selling_price,archived_at'],
-  barcodes: ['product_barcodes', 'store_id,product_unit_id,barcode'],
-  costs: ['product_costs', 'store_id,variant_id,purchase_cost'],
-  balances: ['inventory_balances', 'store_id,variant_id,quantity,version'],
+const OWNER_PRODUCT_COLUMNS = 'product_id,store_id,category,sku,name,description,unit_code,unit_label,conversion_factor,purchase_cost,selling_price,barcode,is_default,image_path,supplier,expiration_date,created_at,updated_at'
+const CASHIER_PRODUCT_COLUMNS = 'product_id,store_id,category,sku,name,description,unit_code,unit_label,conversion_factor,selling_price,barcode,is_default,image_path,supplier,expiration_date,created_at,updated_at'
+const INVENTORY_COLUMNS = 'inventory_id,product_id,store_id,quantity,reorder_level,updated_at'
+
+function toDbId(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
+  if (typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value.trim())) {
+    const n = Number(value.trim())
+    return Number.isSafeInteger(n) ? n : value.trim()
+  }
+  return value
 }
 
 function assertStoreRows(rows, storeId, table) {
-  if (rows.some((row) => row.store_id !== storeId)) {
+  const target = String(storeId)
+  if (rows.some((row) => String(row.store_id) !== target)) {
     throw new Error(`Supabase returned ${table} records outside the active store.`)
   }
   return rows
 }
 
-async function loadTable(client, table, columns, storeId, { activeOnly = false } = {}) {
-  let query = client.from(table).select(columns).eq('store_id', storeId)
-  if (activeOnly) query = query.is('archived_at', null)
-
-  const { data, error } = await query
+async function loadTable(client, table, columns, storeId) {
+  const { data, error } = await client.from(table).select(columns).eq('store_id', toDbId(storeId))
   if (error) {
     throw new Error(`Could not load inventory ${table}: ${error.message}`)
   }
   if (!Array.isArray(data)) {
     throw new Error(`Supabase returned an invalid result for inventory ${table}.`)
   }
-
   return assertStoreRows(data, storeId, table)
 }
 
@@ -50,104 +49,63 @@ function toCentavos(value, field) {
 
 export function mapSupabaseInventory({
   storeId,
-  categories,
-  products,
-  variants,
-  units,
-  productUnits,
-  barcodes,
-  costs,
-  balances,
-  canReadCost,
+  products = [],
+  inventory = [],
+  canReadCost = false,
 }) {
-  const activeCategories = categories.filter((category) => !category.archived_at)
-  const categoryById = new Map(categories.map((category) => [category.id, category]))
-  const productById = new Map(products.filter((product) => !product.archived_at).map((product) => [product.id, product]))
-  const unitById = new Map(units.map((unit) => [unit.id, unit]))
-  const unitsByVariant = new Map()
-  const barcodeByProductUnit = new Map()
-  const costByVariant = new Map(costs.map((cost) => [cost.variant_id, cost]))
-  const balanceByVariant = new Map(balances.map((balance) => [balance.variant_id, balance]))
+  const inventoryByProductId = new Map(inventory.map((row) => [String(row.product_id), row]))
+  const categories = [...new Set(products.map((p) => p.category).filter(Boolean))]
 
-  for (const productUnit of productUnits.filter((item) => !item.archived_at)) {
-    const list = unitsByVariant.get(productUnit.variant_id) || []
-    list.push(productUnit)
-    unitsByVariant.set(productUnit.variant_id, list)
-  }
-  for (const barcode of barcodes) {
-    if (!barcodeByProductUnit.has(barcode.product_unit_id)) {
-      barcodeByProductUnit.set(barcode.product_unit_id, barcode.barcode)
+  const mappedProducts = products.map((product) => {
+    const idStr = String(product.product_id)
+    const inv = inventoryByProductId.get(idStr)
+    const unitCode = product.unit_code || 'pc'
+    const unitLabel = product.unit_label || unitCode
+    const factor = requiredNumber(product.conversion_factor ?? 1, 'unit conversion', { minimum: 0, exclusive: true })
+    const sellingCentavos = toCentavos(product.selling_price ?? 0, 'selling price')
+    const costCentavos = canReadCost && product.purchase_cost != null
+      ? toCentavos(product.purchase_cost, 'purchase cost')
+      : null
+
+    return {
+      id: idStr,
+      productId: product.product_id,
+      catalogProductId: product.product_id,
+      storeId: String(storeId),
+      sku: product.sku || '',
+      barcode: product.barcode || '',
+      name: product.name,
+      description: product.description || '',
+      category: product.category || 'Others',
+      costCentavos,
+      stockBase: inv ? requiredNumber(inv.quantity, 'stock quantity', { minimum: 0 }) : 0,
+      stockVersion: inv ? requiredNumber(inv.reorder_level ?? 0, 'reorder level', { minimum: 0 }) : 0,
+      baseUnit: unitLabel,
+      unitCode,
+      supplier: product.supplier || '',
+      reorderLevel: inv ? requiredNumber(inv.reorder_level ?? 0, 'reorder level', { minimum: 0 }) : 0,
+      expirationDate: product.expiration_date || null,
+      image: null,
+      imagePath: product.image_path || null,
+      emoji: '📦',
+      units: [
+        {
+          id: idStr,
+          label: unitLabel,
+          factor,
+          priceCentavos: sellingCentavos,
+          allowFraction: ['kg', 'liter', 'g', 'ml'].includes(unitCode),
+          unitId: idStr,
+          unitCode,
+        },
+      ],
+      updatedAt: product.updated_at,
     }
-  }
-
-  const inventoryProducts = variants
-    .filter((variant) => !variant.archived_at)
-    .map((variant) => {
-      const product = productById.get(variant.product_id)
-      if (!product) {
-        throw new Error('An active Supabase inventory variant has no active product.')
-      }
-      if (product.category_id && !categoryById.has(product.category_id)) {
-        throw new Error(`Product "${product.name}" references a missing category.`)
-      }
-
-      const variantUnits = (unitsByVariant.get(variant.id) || [])
-        .map((productUnit) => {
-          const unit = unitById.get(productUnit.unit_id)
-          if (!unit) throw new Error(`Product "${product.name}" references a missing unit.`)
-          return {
-            id: productUnit.id,
-            label: unit.name || unit.code,
-            factor: requiredNumber(productUnit.factor, 'unit conversion', { minimum: 0, exclusive: true }),
-            priceCentavos: toCentavos(productUnit.selling_price, 'selling price'),
-            allowFraction: Boolean(unit.fractional),
-            unitId: unit.id,
-            unitCode: unit.code,
-          }
-        })
-        .sort((left, right) => Number(right.unitId === variant.base_unit_id) - Number(left.unitId === variant.base_unit_id))
-
-      const baseUnit = unitById.get(variant.base_unit_id)
-      if (!baseUnit || !variantUnits.some((unit) => unit.unitId === variant.base_unit_id)) {
-        throw new Error(`Product "${product.name}" is missing its base selling unit.`)
-      }
-
-      const balance = balanceByVariant.get(variant.id)
-      const category = product.category_id ? categoryById.get(product.category_id) : null
-      const baseProductUnit = variantUnits.find((unit) => unit.unitId === variant.base_unit_id)
-      const cost = costByVariant.get(variant.id)
-      if (canReadCost && !cost) {
-        throw new Error(`Product "${product.name}" is missing its purchase cost.`)
-      }
-
-      return {
-        id: variant.id,
-        variantId: variant.id,
-        catalogProductId: product.id,
-        storeId,
-        sku: variant.sku,
-        barcode: barcodeByProductUnit.get(baseProductUnit.id) || '',
-        name: variant.name && variant.name !== 'Default' ? `${product.name} - ${variant.name}` : product.name,
-        description: product.description || '',
-        category: category?.name || 'Uncategorized',
-        costCentavos: canReadCost ? toCentavos(cost.purchase_cost, 'purchase cost') : null,
-        stockBase: balance ? requiredNumber(balance.quantity, 'stock quantity', { minimum: 0 }) : 0,
-        stockVersion: balance ? requiredNumber(balance.version, 'stock version', { minimum: 0 }) : 0,
-        baseUnit: baseUnit.name || baseUnit.code,
-        supplier: '',
-        reorderLevel: requiredNumber(variant.reorder_level, 'reorder level', { minimum: 0 }),
-        expirationDate: null,
-        image: null,
-        imagePath: product.image_path || null,
-        emoji: '📦',
-        units: variantUnits,
-        updatedAt: product.updated_at,
-      }
-    })
+  })
 
   return {
-    products: inventoryProducts,
-    categories: activeCategories.map((category) => category.name),
+    products: mappedProducts,
+    categories,
     canReadCost,
   }
 }
@@ -159,21 +117,18 @@ export async function loadSupabaseInventory({ user, client = supabase }) {
 
   const storeId = user.storeId
   const canReadCost = user.storeRole === 'owner'
-  const entries = await Promise.all(
-    Object.entries(tables)
-      .filter(([key]) => canReadCost || key !== 'costs')
-      .map(async ([key, [table, columns]]) => {
-        const activeOnly = ['products', 'variants', 'productUnits'].includes(key)
-        const rows = await loadTable(client, table, columns, storeId, { activeOnly })
-        return [key, rows]
-      })
-  )
+  const productColumns = canReadCost ? OWNER_PRODUCT_COLUMNS : CASHIER_PRODUCT_COLUMNS
+
+  const [products, inventory] = await Promise.all([
+    loadTable(client, 'products', productColumns, storeId),
+    loadTable(client, 'inventory', INVENTORY_COLUMNS, storeId),
+  ])
 
   return mapSupabaseInventory({
     storeId,
+    products,
+    inventory,
     canReadCost,
-    costs: [],
-    ...Object.fromEntries(entries),
   })
 }
 
@@ -183,121 +138,216 @@ function assertOwner(user) {
   }
 }
 
-async function callInventoryRpc(client, name, args) {
-  const { data, error } = await client.rpc(name, args)
-  if (error) throw new Error(`Inventory ${name} failed: ${error.message}`)
-  return data
-}
-
 export async function createSupabaseProduct({ user, product, client = supabase }) {
   assertOwner(user)
-  return callInventoryRpc(client, 'create_product', {
-    target_store: user.storeId,
-    payload: product,
-  })
+  const sid = toDbId(user.storeId)
+  const nowIso = new Date().toISOString()
+
+  const { data: createdProduct, error: productError } = await client
+    .from('products')
+    .insert({
+      store_id: sid,
+      category: String(product.category || product.category_name || 'Others').trim().slice(0, 60) || 'Others',
+      sku: product.sku || null,
+      name: String(product.name || '').trim().slice(0, 160),
+      description: product.description ?? null,
+      unit_code: product.unit_code || product.unitCode || 'pc',
+      unit_label: product.unit_label || product.unitLabel || 'Piece',
+      conversion_factor: Number(product.conversion_factor ?? product.conversionFactor ?? 1) || 1,
+      purchase_cost: product.purchase_cost ?? null,
+      selling_price: Number(product.selling_price ?? 0),
+      barcode: product.barcode || null,
+      is_default: product.is_default !== undefined ? Boolean(product.is_default) : true,
+      image_path: product.image_path ?? null,
+      supplier: product.supplier || null,
+      expiration_date: product.expiration_date ?? null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+    .select('*')
+    .single()
+
+  if (productError || !createdProduct) {
+    throw new Error(`Inventory create_product failed: ${productError?.message || 'Insert failed'}`)
+  }
+
+  const { data: createdInv, error: invError } = await client
+    .from('inventory')
+    .insert({
+      product_id: createdProduct.product_id,
+      store_id: sid,
+      quantity: Number(product.initial_quantity ?? product.quantity ?? 0),
+      reorder_level: Number(product.reorder_level ?? 0),
+      updated_at: nowIso,
+    })
+    .select('*')
+    .single()
+
+  if (invError) {
+    throw new Error(`Inventory create_product failed: ${invError.message}`)
+  }
+
+  await client.from('sync').insert({
+    store_id: sid,
+    pos_id: null,
+    entity_type: 'product',
+    status: 'synced',
+    created_at: nowIso,
+    synced_at: nowIso,
+  }).catch(() => {})
+
+  return {
+    ...createdProduct,
+    inventory_id: createdInv?.inventory_id ?? null,
+    quantity: createdInv?.quantity ?? 0,
+    reorder_level: createdInv?.reorder_level ?? 0,
+  }
 }
 
 export async function updateSupabaseProduct({ user, productId, product, client = supabase }) {
   assertOwner(user)
   if (!productId) throw new Error('A product ID is required to update inventory.')
-  if (!product?.variant_id) throw new Error('An explicit variant_id is required to update inventory.')
-  return callInventoryRpc(client, 'update_product', {
-    target_store: user.storeId,
-    product: productId,
-    payload: product,
-  })
+  const sid = toDbId(user.storeId)
+  const pid = toDbId(productId)
+  const nowIso = new Date().toISOString()
+
+  const patch = { updated_at: nowIso }
+  if (product.name !== undefined) patch.name = product.name
+  if (product.description !== undefined) patch.description = product.description
+  if (product.category !== undefined || product.category_name !== undefined) {
+    patch.category = product.category ?? product.category_name
+  }
+  if (product.sku !== undefined) patch.sku = product.sku
+  if (product.barcode !== undefined) patch.barcode = product.barcode
+  if (product.unit_code !== undefined) patch.unit_code = product.unit_code
+  if (product.unit_label !== undefined) patch.unit_label = product.unit_label
+  if (product.conversion_factor !== undefined) patch.conversion_factor = product.conversion_factor
+  if (product.purchase_cost !== undefined) patch.purchase_cost = product.purchase_cost
+  if (product.selling_price !== undefined) patch.selling_price = product.selling_price
+  if (product.image_path !== undefined) patch.image_path = product.image_path
+  if (product.supplier !== undefined) patch.supplier = product.supplier
+  if (product.expiration_date !== undefined) patch.expiration_date = product.expiration_date
+
+  const { data, error } = await client
+    .from('products')
+    .update(patch)
+    .eq('store_id', sid)
+    .eq('product_id', pid)
+    .select('*')
+    .single()
+
+  if (error) throw new Error(`Inventory update_product failed: ${error.message}`)
+
+  if (product.reorder_level !== undefined || product.quantity !== undefined) {
+    const invPatch = { updated_at: nowIso }
+    if (product.reorder_level !== undefined) invPatch.reorder_level = Number(product.reorder_level)
+    if (product.quantity !== undefined) invPatch.quantity = Number(product.quantity)
+    await client.from('inventory').update(invPatch).eq('store_id', sid).eq('product_id', pid)
+  }
+
+  return data
 }
 
 export async function archiveSupabaseProduct({ user, productId, client = supabase }) {
   assertOwner(user)
   if (!productId) throw new Error('A product ID is required to archive inventory.')
-  return callInventoryRpc(client, 'archive_product', {
-    target_store: user.storeId,
-    product: productId,
-  })
+  const sid = toDbId(user.storeId)
+  const pid = toDbId(productId)
+
+  const { error: invErr } = await client.from('inventory').delete().eq('store_id', sid).eq('product_id', pid)
+  if (invErr) throw new Error(`Inventory archive_product failed: ${invErr.message}`)
+
+  const { error: prodErr } = await client.from('products').delete().eq('store_id', sid).eq('product_id', pid)
+  if (prodErr) throw new Error(`Inventory archive_product failed: ${prodErr.message}`)
+
+  return { deleted: true, product_id: pid }
 }
 
 export async function adjustSupabaseStock({
   user,
-  deviceId,
-  operationId,
+  productId,
   variantId,
   quantityDelta,
-  expectedVersion,
-  reason,
   client = supabase,
 }) {
   assertOwner(user)
-  if (!deviceId || !operationId || !variantId) {
-    throw new Error('Device, operation, and product variant IDs are required for stock adjustments.')
+  const targetId = productId ?? variantId
+  if (!targetId) {
+    throw new Error('A product ID is required for stock adjustments.')
   }
   if (!Number.isFinite(quantityDelta) || quantityDelta === 0) {
     throw new Error('Stock adjustment quantity must be a non-zero number.')
   }
-  if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
-    throw new Error('A valid stock version is required for this adjustment.')
-  }
-  if (typeof reason !== 'string' || reason.trim().length < 3) {
-    throw new Error('Enter a stock adjustment reason of at least three characters.')
-  }
-  return callInventoryRpc(client, 'adjust_stock', {
-    target_store: user.storeId,
-    device: deviceId,
-    operation: operationId,
-    payload: {
-      variant_id: variantId,
-      quantity_delta: quantityDelta,
-      expected_version: expectedVersion,
-      reason: reason.trim(),
-    },
-  })
+
+  const sid = toDbId(user.storeId)
+  const pid = toDbId(targetId)
+  const { data: current, error: readErr } = await client
+    .from('inventory')
+    .select('inventory_id,quantity,reorder_level')
+    .eq('store_id', sid)
+    .eq('product_id', pid)
+    .maybeSingle()
+
+  if (readErr) throw new Error(`Inventory adjust_stock failed: ${readErr.message}`)
+  const nextQuantity = Math.round(((Number(current?.quantity || 0)) + Number(quantityDelta)) * 1000) / 1000
+  if (nextQuantity < 0) throw new Error('Inventory adjust_stock failed: STOCK_CONFLICT')
+
+  const nowIso = new Date().toISOString()
+  const { data, error } = current
+    ? await client
+      .from('inventory')
+      .update({ quantity: nextQuantity, updated_at: nowIso })
+      .eq('inventory_id', current.inventory_id)
+      .eq('store_id', sid)
+      .select('*')
+      .single()
+    : await client
+      .from('inventory')
+      .insert({ product_id: pid, store_id: sid, quantity: nextQuantity, reorder_level: 0, updated_at: nowIso })
+      .select('*')
+      .single()
+
+  if (error) throw new Error(`Inventory adjust_stock failed: ${error.message}`)
+
+  await client.from('sync').insert({
+    store_id: sid,
+    pos_id: null,
+    entity_type: 'inventory',
+    status: 'synced',
+    created_at: nowIso,
+    synced_at: nowIso,
+  }).catch(() => {})
+
+  return data
 }
 
 export async function setSupabaseProductExtraFields({ user, productId, supplier = null, expirationDate = null, client = supabase }) {
   assertOwner(user)
   if (!productId) throw new Error('A product ID is required.')
-  return callInventoryRpc(client, 'set_product_extra_fields', {
-    target_store: user.storeId,
-    target_product: productId,
-    p_supplier: supplier,
-    p_expiration_date: expirationDate || null,
+  return updateSupabaseProduct({
+    user,
+    productId,
+    product: { supplier, expiration_date: expirationDate || null },
+    client,
   })
 }
 
 export async function loadSupabaseStockMovements({
   user,
-  variantId,
   limit = 100,
   client = supabase,
 }) {
   assertOwner(user)
-  if (!variantId) throw new Error('A product variant ID is required to load stock history.')
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
     throw new Error('Stock history limit must be between 1 and 500.')
   }
-  const primary = await client
-    .from('stock')
-    .select('id,store_id,product_id,variant_id,quantity_delta,balance_after,movement_type,reason,recorded_by,created_at')
-    .eq('store_id', user.storeId)
-    .eq('variant_id', variantId)
-    .order('created_at', { ascending: false })
-    .limit(limit)
-  if (!primary.error && Array.isArray(primary.data)) {
-    const rows = primary.data.map((r) => ({
-      ...r,
-      kind: r.kind || r.movement_type,
-      actor_id: r.actor_id || r.recorded_by,
-    }))
-    return assertStoreRows(rows, user.storeId, 'stock')
-  }
   const { data, error } = await client
-    .from('stock_movements')
-    .select('id,store_id,variant_id,quantity_delta,balance_after,kind,actor_id,created_at')
-    .eq('store_id', user.storeId)
-    .eq('variant_id', variantId)
+    .from('sync')
+    .select('sync_id,store_id,pos_id,entity_type,status,created_at,synced_at')
+    .eq('store_id', toDbId(user.storeId))
     .order('created_at', { ascending: false })
     .limit(limit)
   if (error) throw new Error(`Could not load stock movement history: ${error.message}`)
   if (!Array.isArray(data)) throw new Error('Supabase returned invalid stock movement history.')
-  return assertStoreRows(data, user.storeId, 'stock_movements')
+  return assertStoreRows(data, user.storeId, 'sync')
 }

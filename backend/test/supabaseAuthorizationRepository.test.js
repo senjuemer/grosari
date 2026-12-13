@@ -95,8 +95,8 @@ describe('detached Supabase authorization repository', () => {
 
   test('rejects invalid identity, store and invented permission codes', async () => {
     const repository = createSupabaseAuthorizationRepository({ queries: queriesFor() })
-    await assert.rejects(repository.getStoreAccess({ userId: 'not-a-uuid', storeId }), /userId must be a valid UUID/)
-    await assert.rejects(repository.getStoreAccess({ userId: ownerId, storeId: 'not-a-uuid' }), /storeId must be a valid UUID/)
+    await assert.rejects(repository.getStoreAccess({ userId: 'not-a-uuid', storeId }), /userId must be a valid ID/)
+    await assert.rejects(repository.getStoreAccess({ userId: ownerId, storeId: 'not-a-uuid' }), /storeId must be a valid ID/)
     await assert.rejects(repository.hasPermission({ userId: ownerId, storeId, permission: 'root.all' }), /existing permission code/)
   })
 

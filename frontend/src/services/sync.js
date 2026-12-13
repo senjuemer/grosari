@@ -6,6 +6,7 @@ import { registerDevice } from './deviceAuthorization'
 import { createHostedSyncAdapter } from './hostedSyncAdapter'
 import { createSyncEngine } from './syncEngine'
 import { supabase } from './supabase'
+import { getApiSessionToken } from './mobilePinAuth'
 import { resolveProductImageFromStorage, uploadProductImageToStorage } from '../utils/productImage'
 import { notifySyncIssue, notifySyncRestored, notifySyncSuccess } from './notifications'
 import { describeSyncError } from './syncStatus'
@@ -213,8 +214,12 @@ export const syncService = Object.freeze({
               }
             }
             const { data: userData } = await client.auth.getUser()
-            if (userData?.user?.id === scope.userId) {
+            if (userData?.user?.id != null && String(userData.user.id) === String(scope.userId)) {
               return { userId: scope.userId, accessToken: 'authenticated-session' }
+            }
+            const apiToken = getApiSessionToken()
+            if (apiToken) {
+              return { userId: scope.userId, accessToken: apiToken }
             }
             return null
           },

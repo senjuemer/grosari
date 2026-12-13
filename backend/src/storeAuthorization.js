@@ -1,6 +1,5 @@
 import { clearSupabaseRequestContext } from './supabaseRequestContext.js'
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+import { isSupportedEntityId } from './supabaseClient.js'
 
 export const OWNER_PERMISSIONS = new Set([
   'catalog.read',
@@ -51,7 +50,7 @@ export function storeIdSourceFromPaths(...paths) {
     const unique = [...new Set(values)]
     if (unique.length === 0) throw new StoreAuthorizationInputError('A store ID is required.')
     if (unique.length > 1) throw new StoreAuthorizationInputError('Conflicting store IDs were provided.')
-    if (!UUID_PATTERN.test(unique[0])) throw new StoreAuthorizationInputError('The store ID is invalid.')
+    if (!isSupportedEntityId(unique[0])) throw new StoreAuthorizationInputError('The store ID is invalid.')
     return unique[0]
   }
 }
@@ -64,11 +63,11 @@ function assertPermissionCode(permission) {
 
 function readIdentity(request, response) {
   const userId = request?.supabaseAuth?.userId
-  if (typeof userId !== 'string' || !UUID_PATTERN.test(userId)) {
+  if (!isSupportedEntityId(userId)) {
     response.status(401).json({ message: 'Authentication is required.' })
     return null
   }
-  return userId
+  return String(userId)
 }
 
 function deny(request, response) {

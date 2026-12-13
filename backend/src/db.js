@@ -1,14 +1,24 @@
-import mysql from 'mysql2/promise'
 import { config } from './config.js'
 import { createLocalPostgres } from './localPostgres.js'
 import { createLocalMysql } from './localMysql.js'
+import { createMysqlDatabasePool, verifyMysql10TableSchema } from './mysql10TableService.js'
 
 export function createDatabaseResources(runtimeConfig = config) {
-  // Supabase mode deliberately does not construct a MySQL pool.
-  const runtimePool = runtimeConfig.backendMode === 'mysql' ? mysql.createPool(runtimeConfig.database) : null
+  // Supabase mode deliberately does not construct the legacy startup MySQL pool.
+  const hasDatabase = Boolean(runtimeConfig.database?.host && runtimeConfig.database?.user && runtimeConfig.database?.database)
+  const runtimePool = runtimeConfig.backendMode === 'mysql' && hasDatabase
+    ? createMysqlDatabasePool(runtimeConfig.database)
+    : null
 
   async function initializeDatabase() {
-    if (runtimeConfig.backendMode !== 'mysql') return { status: 'not_applicable' }
+    if (runtimeConfig.backendMode !== 'mysql' || !runtimePool) return { status: 'not_applicable' }
+
+    try {
+      await verifyMysql10TableSchema(runtimePool)
+      return { status: 'ready', schema: '10-table' }
+    } catch {
+      /* fall through to legacy minimal bootstrap only when 10-table schema is absent */
+    }
 
     await runtimePool.query(`
     CREATE TABLE IF NOT EXISTS users (

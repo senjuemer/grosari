@@ -1,10 +1,16 @@
 import { getStoreAppRecords, getStoreCatalog, getStoreSales } from '../database/localDb'
+import { toBigIntId } from '../database/deviceIdentity'
 import { getLocalScope } from '../database/localScope'
+import { fromDbPhMobile } from '../utils/phMobile'
 import { listStaff } from './staffManagement'
 import { getSyncDiagnostics, isHostedSyncEnabled, syncService } from './sync'
 import { supabase } from './supabase'
 import { getCachedStoreProfile, resolveCashierDisplayName } from './storeProfile'
 import { getLowStockThreshold } from './stockValidation'
+
+function toDbId(value) {
+  return toBigIntId(value) ?? value
+}
 
 export const BUSINESS_TIMEZONE = 'Asia/Manila'
 
@@ -158,12 +164,11 @@ function saveCachedStaff(storeId, memberships) {
   }
 }
 
-async function safeCloudSelect(client, table, columns, storeId, { ownerOnly = false, isOwner = false, actorId = null } = {}) {
-  if (ownerOnly && !isOwner) return []
+async function safeCloudQuery(promiseFn) {
   try {
-    const { data, error } = await client.from(table).select(columns).eq('store_id', storeId)
-    if (error || !Array.isArray(data)) return []
-    return data.filter((row) => row.store_id === storeId && (!actorId || (row.actor_id || row.recorded_by) === actorId))
+    const res = await promiseFn()
+    if (!res || res.error || !Array.isArray(res.data)) return []
+    return res.data
   } catch {
     return []
   }
@@ -252,7 +257,7 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
   const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false
   const hosted = isHostedSyncEnabled()
 
-  const [sales, products, appRecords, pendingCount, cachedProfile] = await Promise.all([
+  const [localSales, localProducts, appRecords, pendingCount, cachedProfile] = await Promise.all([
     getStoreSales(user),
     getStoreCatalog(user),
     getStoreAppRecords(user),
@@ -264,15 +269,12 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
 
   let memberships = isOwner ? loadCachedStaff(scope.storeId) : []
   let storeRecord = null
-  let cloudCustomers = []
-  let cloudCreditTx = []
-  let cloudCreditPayments = []
+  let cloudProducts = []
+  let cloudInventory = []
+  let cloudSalesRows = []
+  let cloudUtangRows = []
   let cloudGcash = []
   let cloudEload = []
-  let cloudExpenses = []
-  let cloudStockMovements = []
-  let cloudSaleItemCosts = []
-  let cloudSaleItems = []
 
   if (isOwner && !hosted) {
     try {
@@ -299,86 +301,186 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
       }
     }
 
-    const selectWithFallback = async (primaryTable, primaryCols, fallbackTable, fallbackCols, opts = {}) => {
-      if (opts.ownerOnly && !opts.isOwner) return []
-      try {
-        const res = await client.from(primaryTable).select(primaryCols).eq('store_id', scope.storeId)
-        if (!res.error && Array.isArray(res.data)) {
-          return res.data.filter((row) => row.store_id === scope.storeId && (!opts.actorId || (row.actor_id || row.recorded_by) === opts.actorId))
-        }
-      } catch {
-        /* fallback */
-      }
-      return safeCloudSelect(client, fallbackTable, fallbackCols, scope.storeId, opts)
-    }
+    const sid = toDbId(scope.storeId)
+    const productCols = isOwner
+      ? 'product_id,store_id,category,sku,name,description,unit_code,unit_label,conversion_factor,purchase_cost,selling_price,barcode,is_default,image_path,supplier,expiration_date,created_at,updated_at'
+      : 'product_id,store_id,category,sku,name,description,unit_code,unit_label,conversion_factor,selling_price,barcode,is_default,image_path,supplier,expiration_date,created_at,updated_at'
+    const saleCols = isOwner
+      ? 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,base_unit_cost_snapshot,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,gcash_reference,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
+      : 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,gcash_reference,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
+    const eloadCols = isOwner
+      ? 'eload_id,network,mobile_number,promo_name,load_amount,cost,service_fee,reference_number,created_at'
+      : 'eload_id,network,mobile_number,promo_name,load_amount,service_fee,reference_number,created_at'
 
     const [
       storeRows,
-      customersRows,
-      creditTxRows,
-      creditPayRows,
+      productRows,
+      inventoryRows,
+      salesRows,
+      utangRows,
       gcashRows,
       eloadRows,
-      expenseRows,
-      movementRows,
-      costRows,
-      saleItemRows,
     ] = await Promise.all([
-      client.from('stores').select('id,name,owner_name,address,contact,receipt_message,timezone').eq('id', scope.storeId).limit(1).then((r) => (r.error ? client.from('stores').select('id,name,address,contact,receipt_message,timezone').eq('id', scope.storeId).limit(1).then((fallback) => fallback.data || []) : r.data || [])).catch(() => []),
-      safeCloudSelect(client, 'customers', 'id,store_id,name,contact,address,credit_limit,archived_at,created_at', scope.storeId),
-      selectWithFallback(
-        'utang',
-        'id,store_id,customer_id,sale_id,principal_amount,paid_amount,due_date,created_at',
-        'credit_transactions',
-        'id,store_id,customer_id,sale_id,principal,due_on,created_at',
+      safeCloudQuery(() =>
+        client
+          .from('store')
+          .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,gcash_account_name,gcash_qr_path,timezone,currency,created_at,updated_at')
+          .eq('store_id', sid)
+          .limit(1),
       ),
-      safeCloudSelect(client, 'credit_payments', 'id,store_id,customer_id,operation_id,amount,method,reference,received_by,created_at', scope.storeId),
-      selectWithFallback(
-        'gcash',
-        'id,store_id,operation_id,tx_type,customer_id,customer_name,mobile_number,principal_amount,service_fee,reference_number,occurred_at,actor_id,created_at',
-        'gcash_transactions',
-        'id,store_id,operation_id,kind,customer_id,customer_name,phone,principal,service_fee,reference,occurred_at,recorded_by,created_at',
-        { actorId: isOwner ? null : scope.userId },
+      safeCloudQuery(() => client.from('products').select(productCols).eq('store_id', sid)),
+      safeCloudQuery(() => client.from('inventory').select('inventory_id,product_id,store_id,quantity,reorder_level,updated_at').eq('store_id', sid)),
+      safeCloudQuery(() =>
+        client
+          .from('sales')
+          .select(saleCols)
+          .eq('pos.store_id', sid)
+          .eq('status', 'completed')
+          .order('sale_id', { ascending: false }),
       ),
-      selectWithFallback(
-        'eload',
-        'id,store_id,operation_id,network,mobile_number,load_amount,service_fee,total_charged,reference_number,actor_id,created_at',
-        'eload_transactions',
-        'id,store_id,operation_id,network,mobile_number,amount,cost,reference,recorded_by,created_at',
-        { actorId: isOwner ? null : scope.userId },
+      safeCloudQuery(() =>
+        client
+          .from('utang')
+          .select('utang_id,sale_id,customer_name,contact_number,address,credit_limit,principal_amount,paid_amount,payment_amount,payment_method,reference_number,paid_at,status,due_date,notes,created_at,updated_at,sales!inner(sale_id,pos!inner(store_id))')
+          .eq('sales.pos.store_id', sid),
       ),
-      safeCloudSelect(client, 'expenses', 'id,store_id,operation_id,category,description,amount,incurred_on,recorded_by,voided_at,created_at', scope.storeId, { ownerOnly: true, isOwner }),
-      selectWithFallback(
-        'stock',
-        'id,store_id,product_id,variant_id,sale_id,adjustment_id,quantity_delta,balance_after,movement_type,recorded_by,created_at',
-        'stock_movements',
-        'id,store_id,variant_id,sale_id,adjustment_id,quantity_delta,balance_after,kind,actor_id,created_at',
-        { ownerOnly: true, isOwner },
+      safeCloudQuery(() =>
+        client
+          .from('gcash')
+          .select('gcash_id,option,customer_name,mobile_number,principal_amount,service_fee,reference_number,occurred_at,created_at')
+          .order('gcash_id', { ascending: false }),
       ),
-      safeCloudSelect(client, 'sale_item_costs', 'store_id,sale_item_id,base_unit_cost', scope.storeId, { ownerOnly: true, isOwner }),
-      safeCloudSelect(client, 'sale_items', 'id,store_id,sale_id,variant_id', scope.storeId, { ownerOnly: true, isOwner }),
+      safeCloudQuery(() => client.from('eload').select(eloadCols).order('eload_id', { ascending: false })),
     ])
 
     storeRecord = storeRows[0] || null
-    cloudCustomers = customersRows.filter((c) => !c.archived_at)
-    cloudCreditTx = creditTxRows
-    cloudCreditPayments = creditPayRows
+    cloudProducts = productRows
+    cloudInventory = inventoryRows
+    cloudSalesRows = salesRows
+    cloudUtangRows = utangRows
     cloudGcash = gcashRows
     cloudEload = eloadRows
-    cloudExpenses = expenseRows.filter((e) => !e.voided_at)
-    cloudStockMovements = movementRows
-    cloudSaleItemCosts = costRows
-    cloudSaleItems = saleItemRows
   }
 
-  // Merge cloud sale_item_costs into Owner's sales item details
-  const costBySaleItemId = new Map(cloudSaleItemCosts.map((c) => [c.sale_item_id, toCentavosSafe(c.base_unit_cost)]))
-  const variantBySaleItemId = new Map(cloudSaleItems.map((si) => [si.id, si.variant_id]))
-  const productById = new Map(products.map((p) => [p.id, p]))
+  const inventoryByProductId = new Map(cloudInventory.map((inv) => [String(inv.product_id), inv]))
+  const productsMap = new Map()
+  cloudProducts.forEach((p) => {
+    const idStr = String(p.product_id)
+    const inv = inventoryByProductId.get(idStr)
+    const priceCentavos = toCentavosSafe(p.selling_price)
+    const unitLabel = p.unit_label || 'Piece'
+    const unitCode = p.unit_code || 'pc'
+    productsMap.set(idStr, {
+      id: idStr,
+      serverProductId: p.product_id,
+      storeId: String(p.store_id),
+      category: p.category || 'Others',
+      sku: p.sku || '',
+      name: p.name || '',
+      description: p.description || '',
+      barcode: p.barcode || '',
+      stockBase: inv ? Number(inv.quantity || 0) : 0,
+      reorderLevel: inv?.reorder_level ?? 0,
+      priceCentavos,
+      sellingPriceCentavos: priceCentavos,
+      ...(isOwner && p.purchase_cost != null ? { costCentavos: toCentavosSafe(p.purchase_cost) } : {}),
+      supplier: p.supplier || '',
+      expirationDate: p.expiration_date || null,
+      imagePath: p.image_path || null,
+      baseUnit: unitLabel,
+      units: [
+        {
+          id: `unit:${idStr}`,
+          label: unitLabel,
+          code: unitCode,
+          factor: Number(p.conversion_factor || 1),
+          priceCentavos,
+          allowFraction: false,
+        },
+      ],
+      createdAt: p.created_at,
+      updatedAt: p.updated_at || inv?.updated_at || p.created_at,
+    })
+  })
+  localProducts.forEach((p) => {
+    const key = String(p.serverProductId ?? p.id)
+    if (isOwner) {
+      if (!productsMap.has(key)) productsMap.set(key, p)
+      return
+    }
+    const { costCentavos: _cost, purchase_cost: _purchaseCost, ...sanitized } = p
+    if (!productsMap.has(key)) {
+      productsMap.set(key, sanitized)
+    }
+  })
+  const products = [...productsMap.values()]
+
+  const productById = new Map()
   for (const product of products) {
-    if (product.serverVariantId) productById.set(product.serverVariantId, product)
-    if (product.catalogProductId) productById.set(product.catalogProductId, product)
+    productById.set(String(product.id), product)
+    if (product.serverProductId != null) productById.set(String(product.serverProductId), product)
+    if (product.serverVariantId) productById.set(String(product.serverVariantId), product)
+    if (product.catalogProductId) productById.set(String(product.catalogProductId), product)
   }
+
+  const cloudSalesByReceipt = new Map()
+  cloudSalesRows.forEach((row) => {
+    if (row.status && row.status !== 'completed') return
+    const key = row.receipt_number || `sale:${row.sale_id}`
+    const actorId = row.pos?.user_id != null ? String(row.pos.user_id) : null
+    const productId = row.pos?.product_id != null ? String(row.pos.product_id) : null
+    const item = {
+      key: String(row.sale_id),
+      productId,
+      name: row.product_name_snapshot || 'Item',
+      unitLabel: row.unit_label_snapshot || 'Piece',
+      quantity: Number(row.quantity || 0),
+      conversionFactor: Number(row.conversion_factor || 1),
+      unitPriceCentavos: toCentavosSafe(row.unit_price),
+      subtotalCentavos: toCentavosSafe(row.line_total),
+      ...(isOwner && row.base_unit_cost_snapshot != null
+        ? { baseCostCentavos: toCentavosSafe(row.base_unit_cost_snapshot) }
+        : {}),
+    }
+    const existing = cloudSalesByReceipt.get(key)
+    if (!existing) {
+      cloudSalesByReceipt.set(key, {
+        id: row.sale_id,
+        serverSaleId: row.sale_id,
+        storeId: String(row.pos?.store_id ?? scope.storeId),
+        userId: actorId,
+        actorId,
+        receiptNumber: key,
+        status: row.status || 'completed',
+        createdAt: row.created_at,
+        subtotalCentavos: toCentavosSafe(row.subtotal),
+        discountCentavos: toCentavosSafe(row.discount_amount),
+        totalCentavos: toCentavosSafe(row.total_amount),
+        amountReceivedCentavos: toCentavosSafe(row.amount_tendered),
+        changeCentavos: toCentavosSafe(row.change_amount),
+        paymentMethod: row.payment_method || 'cash',
+        gcashReference: row.gcash_reference || '',
+        syncStatus: 'SYNCED',
+        source: 'cloud',
+        items: [item],
+      })
+    } else {
+      existing.items.push(item)
+    }
+  })
+
+  const salesMap = new Map()
+  cloudSalesByReceipt.forEach((sale, key) => {
+    salesMap.set(key, sale)
+  })
+  localSales.forEach((sale) => {
+    if (sale.status && sale.status !== 'completed') return
+    const key = sale.receiptNumber || sale.serverReceiptNumber || `local:${sale.id}`
+    if (!salesMap.has(key)) {
+      salesMap.set(key, sale)
+    }
+  })
+  const sales = [...salesMap.values()]
 
   const enrichedSales = sales.map((sale) => ({
     ...sale,
@@ -393,40 +495,48 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
       }),
     },
     items: (Array.isArray(sale.items) ? sale.items : []).map((item) => {
-      let baseCostCentavos = item.baseCostCentavos ?? null
-      if (isOwner && baseCostCentavos === null && item.key && costBySaleItemId.has(item.key)) {
-        baseCostCentavos = costBySaleItemId.get(item.key)
-      }
-      if (isOwner && baseCostCentavos === null) {
-        const variantId = variantBySaleItemId.get(item.key) || item.productId
-        const prod = productById.get(variantId)
+      let baseCostCentavos = isOwner ? (item.baseCostCentavos ?? null) : null
+      if (isOwner && baseCostCentavos === null && item.productId != null) {
+        const prod = productById.get(String(item.productId))
         if (prod && Number.isSafeInteger(prod.costCentavos)) {
           baseCostCentavos = prod.costCentavos
         }
       }
+      if (!isOwner) {
+        const rest = { ...item }
+        delete rest.baseCostCentavos
+        delete rest.base_unit_cost_snapshot
+        return rest
+      }
       return {
         ...item,
-        ...(isOwner ? { baseCostCentavos } : {}),
+        baseCostCentavos,
       }
     }),
   }))
 
-  // Merge cloud & local customers
+  // Merge cloud & local customers derived from `utang`
   const localCustomers = appRecords.filter((r) => r.type === 'customer')
   const customerMap = new Map()
-  cloudCustomers.forEach((c) => customerMap.set(c.id, {
-    id: c.id,
-    name: c.name,
-    contact: c.contact || '',
-    address: c.address || '',
-    creditLimitCentavos: c.credit_limit != null ? toCentavosSafe(c.credit_limit) : null,
-    createdAt: c.created_at,
-    source: 'cloud',
-  }))
+  cloudUtangRows.forEach((u) => {
+    const idStr = String(u.utang_id)
+    const nameKey = `cust:${String(u.customer_name || idStr).toLowerCase()}`
+    if (!customerMap.has(nameKey)) {
+      customerMap.set(nameKey, {
+        id: idStr,
+        name: u.customer_name || 'Customer',
+        contact: fromDbPhMobile(u.contact_number) || '',
+        address: u.address || '',
+        creditLimitCentavos: u.credit_limit != null ? toCentavosSafe(u.credit_limit) : null,
+        createdAt: u.created_at,
+        source: 'cloud',
+      })
+    }
+  })
   localCustomers.forEach((c) => {
-    const key = c.serverId || `local:${c.id}`
-    if (!customerMap.has(key)) {
-      customerMap.set(key, {
+    const nameKey = `cust:${String(c.name || c.id).toLowerCase()}`
+    if (!customerMap.has(nameKey)) {
+      customerMap.set(nameKey, {
         id: c.id,
         name: c.name,
         contact: c.contact || '',
@@ -442,25 +552,22 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
   const localGcash = appRecords.filter((r) => r.type === 'gcash')
   const gcashMap = new Map()
   cloudGcash.forEach((g) => {
-    const k = g.operation_id || g.id
-    const rawKind = g.tx_type || g.kind
+    const k = String(g.gcash_id ?? g.id)
     gcashMap.set(k, {
-      id: g.id,
-      operationId: g.operation_id,
-      kind: rawKind === 'cash_in' ? 'cash-in' : 'cash-out',
+      id: k,
+      kind: g.option === 'cash_out' ? 'cash-out' : 'cash-in',
       name: g.customer_name,
-      phone: g.mobile_number ?? g.phone ?? '',
-      amountCentavos: toCentavosSafe(g.principal_amount ?? g.principal),
+      phone: fromDbPhMobile(g.mobile_number) || '',
+      amountCentavos: toCentavosSafe(g.principal_amount),
       serviceFeeCentavos: toCentavosSafe(g.service_fee),
-      reference: g.reference_number ?? g.reference ?? '',
+      reference: g.reference_number || '',
       transactionAt: g.occurred_at || g.created_at,
       createdAt: g.created_at,
-      recordedBy: g.actor_id || g.recorded_by,
       source: 'cloud',
     })
   })
   localGcash.forEach((g) => {
-    const k = g.operationId || `local:${g.id}`
+    const k = g.serverId != null ? String(g.serverId) : (g.operationId || `local:${g.id}`)
     if (!gcashMap.has(k)) {
       gcashMap.set(k, {
         ...g,
@@ -475,53 +582,46 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
   const localEload = appRecords.filter((r) => r.type === 'eload')
   const eloadMap = new Map()
   cloudEload.forEach((e) => {
-    const k = e.operation_id || e.id
-    const amountCentavos = toCentavosSafe(e.total_charged ?? e.amount)
-    const costCentavos = toCentavosSafe(e.load_amount ?? e.cost)
+    const k = String(e.eload_id ?? e.id)
+    const loadAmountCentavos = toCentavosSafe(e.load_amount)
+    const serviceFeeCentavos = toCentavosSafe(e.service_fee)
+    const costCentavos = isOwner && e.cost != null ? toCentavosSafe(e.cost) : null
+    const earningsCentavos = isOwner && costCentavos !== null
+      ? Math.max(0, loadAmountCentavos + serviceFeeCentavos - costCentavos)
+      : serviceFeeCentavos
     eloadMap.set(k, {
-      id: e.id,
-      operationId: e.operation_id,
+      id: k,
       kind: e.network,
-      name: e.mobile_number,
-      amountCentavos,
-      costCentavos,
-      earningsCentavos: Math.max(0, amountCentavos - costCentavos),
-      reference: e.reference_number ?? e.reference ?? '',
+      name: fromDbPhMobile(e.mobile_number) || String(e.mobile_number || ''),
+      promoName: e.promo_name || '',
+      amountCentavos: loadAmountCentavos,
+      serviceFeeCentavos,
+      ...(isOwner && costCentavos !== null ? { costCentavos } : {}),
+      earningsCentavos,
+      reference: e.reference_number || '',
       createdAt: e.created_at,
-      recordedBy: e.actor_id || e.recorded_by,
       source: 'cloud',
     })
   })
   localEload.forEach((e) => {
-    const k = e.operationId || `local:${e.id}`
+    const k = e.serverId != null ? String(e.serverId) : (e.operationId || `local:${e.id}`)
     if (!eloadMap.has(k)) {
       const amountCentavos = e.amountCentavos || 0
-      const costCentavos = Number.isSafeInteger(e.costCentavos) ? e.costCentavos : null
+      const costCentavos = isOwner && Number.isSafeInteger(e.costCentavos) ? e.costCentavos : null
       eloadMap.set(k, {
         ...e,
         costCentavos,
-        earningsCentavos: costCentavos !== null ? Math.max(0, amountCentavos - costCentavos) : null,
+        earningsCentavos: costCentavos !== null
+          ? Math.max(0, amountCentavos + (e.serviceFeeCentavos || 0) - costCentavos)
+          : (Number.isSafeInteger(e.serviceFeeCentavos) ? e.serviceFeeCentavos : null),
         source: 'local',
       })
     }
   })
 
-  // Merge cloud & local Expenses (Owner-only)
+  // Expenses remain local-only if recorded offline/local-mode (Owner-only)
   const localExpenses = isOwner ? appRecords.filter((r) => r.type === 'expense') : []
   const expenseMap = new Map()
-  cloudExpenses.forEach((ex) => {
-    const k = ex.operation_id || ex.id
-    expenseMap.set(k, {
-      id: ex.id,
-      operationId: ex.operation_id,
-      kind: ex.category,
-      name: ex.description,
-      amountCentavos: toCentavosSafe(ex.amount),
-      createdAt: ex.incurred_on ? `${ex.incurred_on}T12:00:00+08:00` : ex.created_at,
-      recordedBy: ex.recorded_by,
-      source: 'cloud',
-    })
-  })
   localExpenses.forEach((ex) => {
     const k = ex.operationId || `local:${ex.id}`
     if (!expenseMap.has(k)) {
@@ -529,37 +629,40 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
     }
   })
 
-  // Merge Utang (Cloud credit_transactions + credit_payments vs legacy local appRecords utang)
+  // Merge Utang (10-table `utang` + local appRecords utang)
   const localUtang = appRecords.filter((r) => r.type === 'utang')
-  const customersById = new Map([...customerMap.values()].map((c) => [c.id, c]))
-
   const creditDebts = []
   const creditPayments = []
-  if (cloudCreditTx.length > 0 || cloudCreditPayments.length > 0) {
-    cloudCreditTx.forEach((t) => {
-      creditDebts.push({
-        id: t.id,
-        customerId: t.customer_id,
-        customerName: customersById.get(t.customer_id)?.name || 'Customer',
-        amountCentavos: toCentavosSafe(t.principal_amount ?? t.principal),
-        dueOn: t.due_date || t.due_on || null,
-        createdAt: t.created_at,
-        source: 'cloud',
-      })
+  cloudUtangRows.forEach((u) => {
+    const utangIdStr = String(u.utang_id)
+    const principalCentavos = toCentavosSafe(u.principal_amount)
+    const paidCentavos = toCentavosSafe(u.paid_amount)
+    const paymentAmtCentavos = toCentavosSafe(u.payment_amount ?? u.paid_amount)
+    creditDebts.push({
+      id: utangIdStr,
+      customerId: utangIdStr,
+      customerName: u.customer_name || 'Customer',
+      contact: fromDbPhMobile(u.contact_number) || '',
+      amountCentavos: principalCentavos,
+      paidCentavos,
+      status: u.status || 'unpaid',
+      dueOn: u.due_date || null,
+      createdAt: u.created_at,
+      source: 'cloud',
     })
-    cloudCreditPayments.forEach((p) => {
+    if (paidCentavos > 0 && paymentAmtCentavos > 0) {
       creditPayments.push({
-        id: p.id,
-        customerId: p.customer_id,
-        customerName: customersById.get(p.customer_id)?.name || 'Customer',
-        amountCentavos: toCentavosSafe(p.amount),
-        method: p.method,
-        reference: p.reference || '',
-        createdAt: p.created_at,
+        id: `${utangIdStr}:pay`,
+        customerId: utangIdStr,
+        customerName: u.customer_name || 'Customer',
+        amountCentavos: paidCentavos,
+        method: u.payment_method || 'cash',
+        reference: u.reference_number || '',
+        createdAt: u.paid_at || u.updated_at || u.created_at,
         source: 'cloud',
       })
-    })
-  }
+    }
+  })
   localUtang.forEach((u) => {
     if (u.kind === 'payment') {
       creditPayments.push({
@@ -567,11 +670,11 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
         customerId: u.customerId || u.name,
         customerName: u.name || 'Customer',
         amountCentavos: u.amountCentavos || 0,
-        method: 'cash',
+        method: u.method || 'cash',
         createdAt: u.createdAt,
         source: 'local',
       })
-    } else {
+    } else if (u.utangId == null && u.serverSaleId == null) {
       creditDebts.push({
         id: `local-${u.id}`,
         customerId: u.customerId || u.name,
@@ -585,20 +688,10 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
     }
   })
 
-  // Stock history & movements
+  // Local stock history
   const localStockHistory = appRecords.filter((r) => r.type === 'stock')
-  const stockMovements = [
-    ...cloudStockMovements.map((m) => ({
-      id: m.id,
-      productId: m.variant_id || m.product_id,
-      productName: productById.get(m.variant_id || m.product_id)?.name || 'Product',
-      action: m.movement_type || m.kind,
-      quantityDelta: Number(m.quantity_delta),
-      balanceAfter: Number(m.balance_after),
-      createdAt: m.created_at,
-      source: 'cloud',
-    })),
-    ...localStockHistory.map((h) => ({
+  const stockMovements = localStockHistory
+    .map((h) => ({
       id: `local-${h.id}`,
       productId: h.productId,
       productName: h.productName || 'Product',
@@ -608,15 +701,15 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
       note: h.note || '',
       createdAt: h.createdAt,
       source: 'local',
-    })),
-  ].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    }))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
 
   const storeMeta = {
     id: scope.storeId,
-    name: storeRecord?.name || cachedProfile?.storeName || user?.storeName || '',
+    name: storeRecord?.store_name || cachedProfile?.storeName || user?.storeName || '',
     ownerName: storeRecord?.owner_name || cachedProfile?.owner || '',
     address: storeRecord?.address || cachedProfile?.address || '',
-    contact: storeRecord?.contact || cachedProfile?.contact || '',
+    contact: fromDbPhMobile(storeRecord?.contact_number) || storeRecord?.contact_number || cachedProfile?.contact || '',
     receiptMessage: storeRecord?.receipt_message || cachedProfile?.receiptMessage || 'Maraming salamat po!',
     timezone: storeRecord?.timezone || cachedProfile?.timezone || BUSINESS_TIMEZONE,
   }
@@ -701,9 +794,10 @@ export function computeAnalyticsSnapshot(dataset, range) {
 
   const curMovements = filterWindow(stockMovements, 'createdAt', range.startMs, range.endMs)
 
-  const confirmedCurSales = curSales.filter((s) => !isPending(s))
+  const isCompletedSale = (s) => !isPending(s) && (s.status == null || s.status === 'completed')
+  const confirmedCurSales = curSales.filter(isCompletedSale)
   const pendingCurSales = curSales.filter(isPending)
-  const confirmedPrevSales = prevSales.filter((s) => !isPending(s))
+  const confirmedPrevSales = prevSales.filter(isCompletedSale)
   const confirmedCurExpenses = curExpenses.filter((e) => !isPending(e))
   const confirmedPrevExpenses = prevExpenses.filter((e) => !isPending(e))
   const confirmedCurEload = curEload.filter((e) => !isPending(e))

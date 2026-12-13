@@ -1,12 +1,25 @@
 import { db, getStoreCatalog } from '../database/localDb'
-import { isUuid } from '../database/deviceIdentity'
+import { isEntityId, toBigIntId } from '../database/deviceIdentity'
 import { belongsToScope, createSecureUuid, getLocalScope, scopedFields } from '../database/localScope'
 import { calculateDiscount } from '../utils/currency'
+import { fromDbPhMobile, toDbPhMobile } from '../utils/phMobile'
 import { lineSubtotal } from '../utils/units'
 import { getLocalStockShortages } from './sales'
 import { supabase } from './supabase'
 import { ensureRegisteredStoreDevice, isHostedSyncEnabled } from './sync'
 import { DUPLICATE_GCASH_REFERENCE_MESSAGE, saveStoreCustomer } from './cloudLedgers'
+
+function toDbId(value) {
+  return toBigIntId(value) ?? value
+}
+
+function roundMoney(value) {
+  return Math.round(Number(value || 0) * 100) / 100
+}
+
+function roundQty(value) {
+  return Math.round(Number(value || 0) * 1000) / 1000
+}
 
 function isOnline() {
   return typeof navigator === 'undefined' ? true : navigator.onLine !== false
@@ -14,10 +27,6 @@ function isOnline() {
 
 function pesosNumber(centavos) {
   return Number((Number(centavos || 0) / 100).toFixed(2))
-}
-
-function pesosText(centavos) {
-  return (Number(centavos || 0) / 100).toFixed(2)
 }
 
 function toCentavosSafe(value) {
@@ -39,9 +48,9 @@ function resolveCatalogItems(items, products) {
     if (!product || !unit) {
       throw new Error(`Product unit unavailable for ${item?.name || 'selected item'}. Refresh inventory and try again.`)
     }
-    const serverVariantId = product.serverVariantId || (isUuid(product.variantId) ? product.variantId : isUuid(product.id) ? product.id : null)
-    const serverUnitId = unit.serverUnitId || (isUuid(unit.id) ? unit.id : null)
-    if (!isUuid(serverVariantId) || !isUuid(serverUnitId)) {
+    const serverProductId = product.serverProductId || product.serverVariantId || product.id
+    const serverUnitId = unit.serverUnitId || unit.id
+    if (!isEntityId(serverProductId)) {
       throw new Error(`${product.name} is still syncing with the store catalog. Sync once and try again.`)
     }
     const qty = Number(item.quantity)
@@ -61,13 +70,15 @@ function resolveCatalogItems(items, products) {
     const unitPriceCentavos = unit.priceCentavos ?? item.unitPriceCentavos
     resolved.push({
       key: item.key || `${product.id}:${unit.id}`,
-      productId: product.id,
+      productId: serverProductId,
+      localProductId: product.id,
       name: product.name,
       unitId: unit.id,
       unitLabel: unit.label,
       serverUnitId,
-      serverVariantId,
+      serverVariantId: serverProductId,
       conversionFactor: factor,
+      baseCostCentavos: Number.isSafeInteger(product.costCentavos) ? product.costCentavos : null,
       quantity: Math.round(qty * 1000) / 1000,
       unitPriceCentavos,
       subtotalCentavos: lineSubtotal({ quantity: qty, unitPriceCentavos }),
@@ -184,7 +195,7 @@ export async function createUtang({
   if (!isHostedSyncEnabled({ allowHosted })) {
     throw new Error('Utang sales require an online connection and an active shared database service. Local-only mode cannot keep balances and stock consistent across devices.')
   }
-  if (!isOnline() || !client?.rpc) {
+  if (!isOnline() || !client?.from) {
     throw new Error('Utang sales require an active internet connection and server confirmation so balances and stock remain consistent across devices.')
   }
 
@@ -230,83 +241,180 @@ export async function createUtang({
     throw new Error('Initial cash tendered must be at least the initial payment amount.')
   }
 
-  let resolvedCustomerId = isUuid(customerId) ? customerId : null
+  let resolvedCustomerId = isEntityId(customerId) ? customerId : null
   let resolvedCustomerName = String(customerName || '').trim()
+  let resolvedCustomerContact = String(customerContact || '').trim()
+  let resolvedCustomerAddress = String(customerAddress || '').trim()
   if (!resolvedCustomerId) {
     if (!resolvedCustomerName) throw new Error('Select a customer or create a new customer profile.')
     const savedCustomer = await saveStoreCustomer({
       user,
       name: resolvedCustomerName,
-      contact: customerContact,
-      address: customerAddress,
+      contact: resolvedCustomerContact,
+      address: resolvedCustomerAddress,
       client,
       allowHosted: true,
     })
-    resolvedCustomerId = savedCustomer.serverId || (isUuid(savedCustomer.id) ? savedCustomer.id : null)
+    resolvedCustomerId = savedCustomer.serverId || savedCustomer.id || createSecureUuid()
     resolvedCustomerName = savedCustomer.name
-    if (!isUuid(resolvedCustomerId)) {
-      throw new Error('Could not verify the customer profile in the cloud. Check your connection and try again.')
-    }
+    resolvedCustomerContact = savedCustomer.contact || resolvedCustomerContact
+    resolvedCustomerAddress = savedCustomer.address || resolvedCustomerAddress
+  } else if (!resolvedCustomerName) {
+    resolvedCustomerName = 'Customer'
   }
 
   const device = await ensureRegisteredStoreDevice({ user, client, allowHosted: true })
   const deviceId = device?.deviceId
-  if (!isUuid(deviceId)) {
+  if (!isEntityId(deviceId)) {
     throw new Error('Register this device in Store Settings or Sync Center before recording credit sales.')
   }
 
   const createdAt = (now instanceof Date ? now : new Date(now)).toISOString()
-  const payload = {
-    items: resolvedItems.map((line) => ({
-      unit_id: line.serverUnitId,
-      expected_variant_id: line.serverVariantId,
-      expected_factor: String(line.conversionFactor),
-      quantity: line.quantity,
-      expected_price: pesosText(line.unitPriceCentavos),
-    })),
-    payment_method: 'credit',
-    customer_id: resolvedCustomerId,
-    initial_payment: pesosText(cleanInitialCentavos),
-    initial_payment_method: cleanMethod,
-    ...(cleanInitialCentavos > 0 && cleanMethod === 'cash' ? { tendered: pesosText(effectiveTenderedCentavos) } : {}),
-    ...(cleanInitialCentavos > 0 && cleanMethod === 'gcash' ? { reference: cleanRef, confirmed: 'true' } : {}),
-    ...(dueOn ? { due_on: dueOn } : {}),
-    discount: pesosText(discountCentavos),
-    occurred_at: createdAt,
-  }
-
-  const { data, error } = await client.rpc('complete_sale', {
-    target_store: scope.storeId,
-    device: deviceId,
-    operation: operationId,
-    payload,
-  })
-  if (error || data?.status !== 'applied' || !isUuid(data?.sale_id)) {
-    throw mapCreditSaleError(error || new Error('Credit sale could not be confirmed by the server.'))
-  }
-
-  const creditPrincipalCentavos = totalCentavos - cleanInitialCentavos
+  const sid = toDbId(scope.storeId)
+  const uid = scope.userId != null ? toDbId(scope.userId) : null
+  const receiptNumber = `R-${createdAt.slice(0, 10).replaceAll('-', '')}-${String(operationId).slice(-6).toUpperCase()}`
+  const subtotalPesos = pesosNumber(subtotalCentavos)
+  const discountPesos = pesosNumber(discountCentavos)
+  const totalPesos = pesosNumber(totalCentavos)
+  const tenderedPesos = pesosNumber(effectiveTenderedCentavos)
   const changeCentavos = cleanInitialCentavos > 0 && cleanMethod === 'cash'
     ? effectiveTenderedCentavos - cleanInitialCentavos
     : 0
+  const changePesos = pesosNumber(changeCentavos)
+
+  let firstSale = null
+  let firstPosId = null
+
+  for (const line of resolvedItems) {
+    const pid = toDbId(line.productId)
+    let posQuery = client
+      .from('pos')
+      .select('pos_id')
+      .eq('store_id', sid)
+      .eq('product_id', pid)
+    if (uid != null) posQuery = posQuery.eq('user_id', uid)
+    const existingPos = await posQuery.limit(1).maybeSingle()
+    let posId = existingPos?.data?.pos_id ?? null
+    if (posId == null) {
+      const insertedPos = await client
+        .from('pos')
+        .insert({ store_id: sid, user_id: uid, product_id: pid })
+        .select('pos_id')
+        .single()
+      if (insertedPos.error || !insertedPos.data) {
+        throw mapCreditSaleError(insertedPos.error || new Error('POS link could not be created for credit sale.'))
+      }
+      posId = insertedPos.data.pos_id
+    }
+    if (firstPosId == null) firstPosId = posId
+
+    const unitPrice = pesosNumber(line.unitPriceCentavos)
+    const baseQty = roundQty(line.quantity * line.conversionFactor)
+    const lineTotal = roundMoney(line.quantity * unitPrice)
+
+    const saleRes = await client
+      .from('sales')
+      .insert({
+        pos_id: posId,
+        receipt_number: receiptNumber,
+        product_name_snapshot: String(line.name || 'Item').slice(0, 160),
+        unit_label_snapshot: String(line.unitLabel || 'Piece').slice(0, 40),
+        quantity: line.quantity,
+        conversion_factor: line.conversionFactor,
+        base_quantity: baseQty,
+        unit_price: unitPrice,
+        base_unit_cost_snapshot: line.baseCostCentavos != null ? pesosNumber(line.baseCostCentavos) : null,
+        line_total: lineTotal,
+        subtotal: subtotalPesos,
+        discount_type: discount?.type === 'percent' ? 'percent' : 'fixed',
+        discount_amount: discountPesos,
+        total_amount: totalPesos,
+        amount_tendered: tenderedPesos,
+        change_amount: changePesos,
+        payment_method: 'credit',
+        gcash_reference: cleanInitialCentavos > 0 && cleanMethod === 'gcash' ? cleanRef : null,
+        status: 'completed',
+        created_at: createdAt,
+      })
+      .select('*')
+      .single()
+
+    if (saleRes.error || !saleRes.data?.sale_id) {
+      throw mapCreditSaleError(saleRes.error || new Error('Credit sale could not be confirmed by the server.'))
+    }
+    if (!firstSale) firstSale = saleRes.data
+
+    const invRes = await client
+      .from('inventory')
+      .select('inventory_id,quantity')
+      .eq('store_id', sid)
+      .eq('product_id', pid)
+      .maybeSingle()
+    if (invRes.data) {
+      const nextQty = roundQty(Math.max(0, Number(invRes.data.quantity || 0) - baseQty))
+      await client
+        .from('inventory')
+        .update({ quantity: nextQty, updated_at: createdAt })
+        .eq('inventory_id', invRes.data.inventory_id)
+        .eq('store_id', sid)
+    }
+  }
+
+  const dbContact = toDbPhMobile(resolvedCustomerContact)
+  const utangRes = await client
+    .from('utang')
+    .insert({
+      sale_id: firstSale.sale_id,
+      customer_name: resolvedCustomerName.slice(0, 120),
+      contact_number: dbContact,
+      address: resolvedCustomerAddress || null,
+      principal_amount: totalPesos,
+      paid_amount: pesosNumber(cleanInitialCentavos),
+      payment_amount: cleanInitialCentavos > 0 ? pesosNumber(cleanInitialCentavos) : 0,
+      payment_method: cleanInitialCentavos > 0 ? cleanMethod : null,
+      reference_number: cleanInitialCentavos > 0 && cleanMethod === 'gcash' ? cleanRef : null,
+      paid_at: cleanInitialCentavos > 0 ? createdAt : null,
+      status: cleanInitialCentavos > 0 ? 'partial' : 'unpaid',
+      due_date: dueOn || null,
+      created_at: createdAt,
+      updated_at: createdAt,
+    })
+    .select('*')
+    .single()
+
+  if (utangRes.error || !utangRes.data?.utang_id) {
+    throw mapCreditSaleError(utangRes.error || new Error('Utang ledger record could not be confirmed by the server.'))
+  }
+
+  await client.from('sync').insert({
+    store_id: sid,
+    pos_id: firstPosId,
+    entity_type: 'utang',
+    status: 'synced',
+    created_at: createdAt,
+    synced_at: createdAt,
+  }).catch(() => {})
+
+  const creditPrincipalCentavos = totalCentavos - cleanInitialCentavos
 
   const saleRecord = {
-    id: data.sale_id,
-    serverSaleId: data.sale_id,
+    id: firstSale.sale_id,
+    serverSaleId: firstSale.sale_id,
+    utangId: utangRes.data.utang_id,
     storeId: scope.storeId,
     userId: scope.userId,
     actorId: scope.userId,
     operationId,
     createdAt,
-    receiptNumber: data.receipt_number || `R-${data.sale_id}`,
-    serverReceiptNumber: data.receipt_number || `R-${data.sale_id}`,
+    receiptNumber,
+    serverReceiptNumber: receiptNumber,
     subtotalCentavos,
     discountCentavos,
     totalCentavos,
     paymentMethod: 'credit',
     amountReceivedCentavos: effectiveTenderedCentavos,
     changeCentavos,
-    customerId: resolvedCustomerId,
+    customerId: String(utangRes.data.utang_id),
     customerName: resolvedCustomerName || 'Customer',
     initialPaymentCentavos: cleanInitialCentavos,
     initialPaymentMethod: cleanInitialCentavos > 0 ? cleanMethod : null,
@@ -328,6 +436,7 @@ export async function createUtang({
 
 export async function recordUtangPayment({
   user,
+  utangId = null,
   customerId,
   customerName = 'Customer',
   amountCentavos,
@@ -344,10 +453,11 @@ export async function recordUtangPayment({
   if (!isHostedSyncEnabled({ allowHosted })) {
     throw new Error('Utang payments require an online connection and an active shared database service. Local-only mode cannot keep balances consistent across devices.')
   }
-  if (!isOnline() || !client?.rpc) {
+  if (!isOnline() || !client?.from) {
     throw new Error('Utang payments require an active internet connection and server confirmation so balances cannot diverge across devices.')
   }
-  if (!isUuid(customerId)) {
+  const targetUtangId = utangId ?? (isEntityId(customerId) ? customerId : null)
+  if (!isEntityId(targetUtangId) && !String(customerName || '').trim()) {
     throw new Error('Select a valid synced customer before recording an Utang payment.')
   }
   if (!Number.isSafeInteger(amountCentavos) || amountCentavos <= 0) {
@@ -364,44 +474,117 @@ export async function recordUtangPayment({
 
   const device = await ensureRegisteredStoreDevice({ user, client, allowHosted: true })
   const deviceId = device?.deviceId
-  if (!isUuid(deviceId)) {
+  if (!isEntityId(deviceId)) {
     throw new Error('Register this device before recording Utang payments.')
   }
 
-  const { data, error } = await client.rpc('collect_credit', {
-    target_store: scope.storeId,
-    device: deviceId,
-    operation: operationId,
-    payload: {
-      customer_id: customerId,
-      amount: pesosNumber(amountCentavos),
-      method: cleanMethod,
-      ...(cleanMethod === 'gcash' ? { reference: cleanRef, confirmed: 'true' } : {}),
-    },
-  })
-  if (error || data?.status !== 'applied' || !isUuid(data?.payment_id)) {
-    throw mapCollectCreditError(error || new Error('Utang payment could not be confirmed by the server.'))
+  const sid = toDbId(scope.storeId)
+  const createdAt = (now instanceof Date ? now : new Date(now)).toISOString()
+
+  let query = client
+    .from('utang')
+    .select('utang_id,sale_id,customer_name,contact_number,principal_amount,paid_amount,status,sales!inner(sale_id,pos_id,pos!inner(store_id))')
+    .eq('sales.pos.store_id', sid)
+    .in('status', ['unpaid', 'partial'])
+    .order('utang_id', { ascending: true })
+
+  if (isEntityId(targetUtangId)) {
+    query = query.eq('utang_id', toDbId(targetUtangId))
+  } else {
+    query = query.eq('customer_name', String(customerName).trim())
   }
 
-  const remainingOutstandingCentavos = toCentavosSafe(data.outstanding)
-  const createdAt = (now instanceof Date ? now : new Date(now)).toISOString()
+  const { data: openRows, error: fetchError } = await query
+  if (fetchError) {
+    throw mapCollectCreditError(fetchError)
+  }
+
+  const rows = Array.isArray(openRows) ? openRows : []
+  if (!rows.length) {
+    throw mapCollectCreditError(new Error('Customer unavailable'))
+  }
+
+  const totalOutstandingCentavos = rows.reduce((sum, row) => {
+    const remaining = Math.max(0, toCentavosSafe(row.principal_amount) - toCentavosSafe(row.paid_amount))
+    return sum + remaining
+  }, 0)
+
+  if (amountCentavos > totalOutstandingCentavos) {
+    throw mapCollectCreditError(new Error('Payment exceeds outstanding balance.'))
+  }
+
+  let remainingToApply = amountCentavos
+  let lastUpdated = null
+  let posIdForSync = null
+
+  for (const row of rows) {
+    if (remainingToApply <= 0) break
+    const principalCentavos = toCentavosSafe(row.principal_amount)
+    const paidCentavos = toCentavosSafe(row.paid_amount)
+    const openCentavos = Math.max(0, principalCentavos - paidCentavos)
+    if (openCentavos <= 0) continue
+
+    const appliedCentavos = Math.min(remainingToApply, openCentavos)
+    const nextPaidCentavos = paidCentavos + appliedCentavos
+    const nextStatus = nextPaidCentavos >= principalCentavos ? 'paid' : 'partial'
+    remainingToApply -= appliedCentavos
+
+    const { data: updated, error: updateError } = await client
+      .from('utang')
+      .update({
+        paid_amount: pesosNumber(nextPaidCentavos),
+        payment_amount: pesosNumber(appliedCentavos),
+        payment_method: cleanMethod,
+        reference_number: cleanMethod === 'gcash' ? cleanRef : null,
+        paid_at: createdAt,
+        status: nextStatus,
+        updated_at: createdAt,
+      })
+      .eq('utang_id', row.utang_id)
+      .select('*')
+      .single()
+
+    if (updateError || !updated) {
+      throw mapCollectCreditError(updateError || new Error('Utang payment could not be confirmed by the server.'))
+    }
+    lastUpdated = updated
+    if (posIdForSync == null) posIdForSync = row.sales?.pos_id ?? null
+  }
+
+  if (!lastUpdated) {
+    throw mapCollectCreditError(new Error('Utang payment could not be confirmed by the server.'))
+  }
+
+  await client.from('sync').insert({
+    store_id: sid,
+    pos_id: posIdForSync,
+    entity_type: 'utang',
+    status: 'synced',
+    created_at: createdAt,
+    synced_at: createdAt,
+  }).catch(() => {})
+
+  const remainingOutstandingCentavos = Math.max(0, totalOutstandingCentavos - amountCentavos)
+  const paymentId = lastUpdated.utang_id
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('grosari:sync-completed'))
   }
 
   return {
-    paymentId: data.payment_id,
-    receiptNumber: `UP-${String(data.payment_id).slice(-6).toUpperCase()}`,
+    paymentId,
+    utangId: paymentId,
+    receiptNumber: `UP-${String(paymentId).slice(-6).toUpperCase()}`,
     operationId,
-    customerId,
-    customerName,
+    customerId: customerId ?? String(paymentId),
+    customerName: lastUpdated.customer_name || customerName,
+    customerContact: fromDbPhMobile(lastUpdated.contact_number) || '',
     amountCentavos,
     method: cleanMethod,
     reference: cleanMethod === 'gcash' ? cleanRef : '',
     previousOutstandingCentavos: Number.isSafeInteger(previousOutstandingCentavos)
       ? previousOutstandingCentavos
-      : remainingOutstandingCentavos + amountCentavos,
+      : totalOutstandingCentavos,
     remainingOutstandingCentavos,
     createdAt,
   }

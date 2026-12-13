@@ -71,11 +71,20 @@ describe('GCash cash-in and cash-out records & duplicate protection', () => {
   })
 
   it('cleans up pending duplicate row and surfaces exact error when cloud DB returns 23505', async () => {
-    const rpc = vi.fn(async () => ({
-      data: null,
-      error: { code: '23505', message: 'DUPLICATE_GCASH_REFERENCE: already exists' },
-    }))
-    const mockClient = { rpc, storage: null }
+    const mockClient = {
+      from: vi.fn(() => ({
+        select: () => ({ eq: () => ({ limit: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }),
+        insert: () => ({
+          select: () => ({
+            single: async () => ({
+              data: null,
+              error: { code: '23505', message: 'DUPLICATE_GCASH_REFERENCE: already exists' },
+            }),
+          }),
+        }),
+      })),
+      storage: null,
+    }
     globalThis.localStorage?.setItem?.(
       deviceKey(user),
       JSON.stringify({ userId: user.id, storeId: user.storeId, deviceId: VALID_DEVICE_ID, status: 'active' }),

@@ -23,17 +23,13 @@ let baseUrl
 
 const state = {
   memberships: new Map([
-    [`${ownerId}:${storeId}`, { role: 'owner', status: 'active' }],
-    [`${cashierId}:${storeId}`, { role: 'cashier', status: 'active' }],
+    [`${ownerId}:${storeId}`, { user_id: ownerId, store_id: storeId, role: 'owner', status: 'active' }],
+    [`${cashierId}:${storeId}`, { user_id: cashierId, store_id: storeId, role: 'cashier', status: 'active' }],
   ]),
-  stores: new Map([[storeId, { status: 'active' }]]),
-  permissions: {
-    owner: ['catalog.read', 'catalog.write', 'staff.manage'],
-    cashier: ['catalog.read'],
-  },
+  stores: new Map([[storeId, { store_id: storeId }]]),
   hiddenMemberships: new Set(),
-  hiddenPermissions: new Set(),
-  incompletePermissions: false,
+  hiddenStores: new Set(),
+  incompleteMembership: false,
   failure: null,
 }
 
@@ -47,21 +43,22 @@ function mockSupabaseClient() {
         maybeSingle() {
           if (state.failure) return Promise.resolve({ data: null, error: state.failure })
           const get = (column) => filters.find(([name]) => name === column)?.[1]
-          if (table === 'store_memberships') {
+          if (table === 'users') {
             const userId = get('user_id'); const targetStore = get('store_id')
             if (state.hiddenMemberships.has(`${userId}:${targetStore}`)) return Promise.resolve({ data: null, error: null })
+            if (state.incompleteMembership) return Promise.resolve({ data: { user_id: userId, role: null, status: 'active' }, error: null })
             return Promise.resolve({ data: state.memberships.get(`${userId}:${targetStore}`) || null, error: null })
           }
-          if (table === 'stores') return Promise.resolve({ data: state.stores.get(get('id')) || null, error: null })
+          if (table === 'store') {
+            const targetStore = get('store_id')
+            if (state.hiddenStores.has(targetStore)) return Promise.resolve({ data: null, error: null })
+            return Promise.resolve({ data: state.stores.get(targetStore) || null, error: null })
+          }
           return Promise.resolve({ data: null, error: null })
         },
         then(resolve, reject) {
           if (state.failure) return Promise.resolve({ data: null, error: state.failure }).then(resolve, reject)
-          const role = filters.find(([column]) => column === 'roles.code')?.[1]
-          if (state.hiddenPermissions.has(role)) return Promise.resolve({ data: [], error: null }).then(resolve, reject)
-          if (state.incompletePermissions) return Promise.resolve({ data: [{ roles: { code: role }, permissions: null }], error: null }).then(resolve, reject)
-          const rows = (state.permissions[role] || []).map((code) => ({ roles: { code: role }, permissions: { code } }))
-          return Promise.resolve({ data: rows, error: null }).then(resolve, reject)
+          return Promise.resolve({ data: [], error: null }).then(resolve, reject)
         },
       }
       return builder
@@ -126,8 +123,8 @@ describe('local Supabase auth and authorization integration harness', () => {
   before(() => {
     state.failure = null
     state.hiddenMemberships.clear()
-    state.hiddenPermissions.clear()
-    state.incompletePermissions = false
+    state.hiddenStores.clear()
+    state.incompleteMembership = false
   })
 
   test('allows authenticated Owner catalog read', async () => {
@@ -160,22 +157,22 @@ describe('local Supabase auth and authorization integration harness', () => {
     state.memberships.set(`${cashierId}:${storeId}`, { role: 'cashier', status: 'active' })
   })
 
-  test('denies inactive membership and inactive store', async () => {
-    state.memberships.set(`${ownerId}:${storeId}`, { role: 'owner', status: 'disabled' })
+  test('denies inactive membership and missing store', async () => {
+    state.memberships.set(`${ownerId}:${storeId}`, { user_id: ownerId, store_id: storeId, role: 'owner', status: 'disabled' })
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/catalog`, { headers: { Authorization: `Bearer ${await makeToken(ownerId)}` } }))).status, 403)
-    state.memberships.set(`${ownerId}:${storeId}`, { role: 'owner', status: 'active' })
-    state.stores.set(storeId, { status: 'disabled' })
+    state.memberships.set(`${ownerId}:${storeId}`, { user_id: ownerId, store_id: storeId, role: 'owner', status: 'active' })
+    state.stores.delete(storeId)
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/catalog`, { headers: { Authorization: `Bearer ${await makeToken(ownerId)}` } }))).status, 403)
-    state.stores.set(storeId, { status: 'active' })
+    state.stores.set(storeId, { store_id: storeId })
   })
 
-  test('treats RLS-hidden membership and permission rows as denial', async () => {
+  test('treats RLS-hidden user and store rows as denial', async () => {
     state.hiddenMemberships.add(`${ownerId}:${storeId}`)
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/catalog`, { headers: { Authorization: `Bearer ${await makeToken(ownerId)}` } }))).status, 403)
     state.hiddenMemberships.clear()
-    state.hiddenPermissions.add('owner')
+    state.hiddenStores.add(storeId)
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/catalog`, { headers: { Authorization: `Bearer ${await makeToken(ownerId)}` } }))).status, 403)
-    state.hiddenPermissions.clear()
+    state.hiddenStores.clear()
   })
 
   test('rejects ambiguous store identifiers', async () => {
@@ -184,10 +181,10 @@ describe('local Supabase auth and authorization integration harness', () => {
   })
 
   test('returns 500 safely for incomplete query data and unexpected query failures', async () => {
-    state.incompletePermissions = true
+    state.incompleteMembership = true
     const incomplete = await responseJson(await fetch(`${baseUrl}/stores/${storeId}/catalog`, { headers: { Authorization: `Bearer ${await makeToken(ownerId)}` } }))
     assert.equal(incomplete.status, 500); assert.deepEqual(incomplete.body, { message: 'Internal authorization failure.' })
-    state.incompletePermissions = false
+    state.incompleteMembership = false
     state.failure = { code: 'XX000', message: 'internal test failure' }
     const failed = await responseJson(await fetch(`${baseUrl}/stores/${storeId}/catalog`, { headers: { Authorization: `Bearer ${await makeToken(ownerId)}` } }))
     assert.equal(failed.status, 500); assert.doesNotMatch(JSON.stringify(failed.body), /internal test failure|XX000/i)

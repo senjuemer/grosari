@@ -3,6 +3,7 @@ import { config } from './config.js'
 import { initializeDatabase, pool, localPostgres, localMysql } from './db.js'
 import { createShutdown } from './shutdown.js'
 import { createWorkerLifecycle } from './workerLifecycle.js'
+import { createMysqlToSupabaseSyncRunner } from './mysql10TableService.js'
 import { readProcessMode, createDisabledWorkerServer } from './processMode.js'
 
 try {
@@ -38,11 +39,22 @@ try {
     if (localMysql) console.log(JSON.stringify({ event: 'local_mysql_probe', ...await localMysql.check() }))
   }
 
-  // No provider/queue is provisioned at startup: the empty lifecycle performs
-  // no hosted work. Explicit approved composition is required for activation.
-  const workers = createWorkerLifecycle()
+  const runners = []
+  if (config.backendMode === 'supabase' && app.locals.mysql10TablePool && app.locals.supabaseSyncClientFactory) {
+    runners.push(createMysqlToSupabaseSyncRunner({
+      pool: app.locals.mysql10TablePool,
+      supabaseClientFactory: app.locals.supabaseSyncClientFactory,
+      readCache: app.locals.readCache,
+      writeQueue: app.locals.writeQueue,
+    }))
+  }
+  const workers = createWorkerLifecycle({ runners, intervalMs: 30_000 })
+  if (runners.length > 0 && role !== 'api-no-worker') {
+    workers.start()
+  }
   const shutdown = createShutdown({ server, workers: [workers], closeResources: async () => {
     if (app.locals.mysqlSyncExecutor?.close) await app.locals.mysqlSyncExecutor.close()
+    if (app.locals.ownsMysql10TablePool && app.locals.mysql10TablePool) await app.locals.mysql10TablePool.end()
     if (localPostgres) await localPostgres.close()
     if (localMysql) await localMysql.close()
     if (pool) await pool.end()

@@ -7,21 +7,75 @@ import {
   purgeCachedAvatarLocally,
   validateAvatarFile,
 } from './avatarStorage'
-import { derivePinVerifier } from './mobilePinAuth'
+import { derivePinVerifier, getApiSessionToken } from './mobilePinAuth'
 import { isValidPin, normalizePhMobile } from '../utils/phMobile'
 import { buildFullName, formatFullName, normalizeNamePart } from '../utils/name'
-import { isLocalOnlyMode } from './supabase'
+import { isLocalOnlyMode, supabase } from './supabase'
+
+function getApiBaseUrl() {
+  return String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
+}
+
+async function resolveStaffToken() {
+  try {
+    const { data } = await supabase.auth.getSession()
+    if (data?.session?.access_token) return data.session.access_token
+  } catch {
+    /* ignore */
+  }
+  return getApiSessionToken()
+}
+
+async function staffApiRequest(path, { method = 'GET', body = null, fetchImpl = globalThis.fetch } = {}) {
+  const token = await resolveStaffToken()
+  if (!token) {
+    throw new Error('Your session has expired. Sign in again to manage staff.')
+  }
+  const response = await fetchImpl(`${getApiBaseUrl()}/api${path}`, {
+    method,
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(body != null ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body != null ? { body: JSON.stringify(body) } : {}),
+  })
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new Error(payload?.message || payload?.error?.message || `Staff request failed (${response.status}).`)
+  }
+  return payload
+}
 
 function requireOwner(user) {
-  if (!user?.id || !user?.storeId || user.storeRole !== 'owner' || !user.offlineAuthenticated) {
+  if (!user?.id || !user?.storeId || user.storeRole !== 'owner') {
+    throw new Error(isLocalOnlyMode()
+      ? 'Only an active local Store Owner can manage staff.'
+      : 'Only an active Store Owner can manage staff.')
+  }
+  if (isLocalOnlyMode() && !user.offlineAuthenticated) {
     throw new Error('Only an active local Store Owner can manage staff.')
   }
-  if (!isLocalOnlyMode()) throw new Error('Local staff management is only available in local-only mode.')
 }
 
 function requireCashierId(employeeId) {
-  if (typeof employeeId !== 'string' || !employeeId.trim()) {
+  const idStr = employeeId == null ? '' : String(employeeId).trim()
+  if (!idStr) {
     throw new Error('A valid cashier account is required.')
+  }
+  return idStr
+}
+
+function publicBackendCashier(row) {
+  return {
+    user_id: String(row.user_id ?? row.id),
+    role: row.role || 'cashier',
+    status: row.status === 'active' ? 'active' : 'inactive',
+    first_name: row.first_name || '',
+    last_name: row.last_name || '',
+    display_name: formatFullName({ firstName: row.first_name, lastName: row.last_name }),
+    mobile_number: row.mobile_number || '',
+    avatar_path: row.profile_picture || row.avatar_path || null,
   }
 }
 
@@ -46,8 +100,17 @@ function publicCashier(record) {
   }
 }
 
-export async function listStaff({ user } = {}) {
+export async function listStaff({ user, fetchImpl = globalThis.fetch } = {}) {
   requireOwner(user)
+  if (!isLocalOnlyMode()) {
+    const payload = await staffApiRequest(`/stores/${encodeURIComponent(user.storeId)}/staff`, { fetchImpl })
+    const rows = Array.isArray(payload?.rows) ? payload.rows : []
+    return {
+      memberships: rows.filter((row) => row.role === 'cashier').map(publicBackendCashier),
+      transportEnabled: true,
+      localOnly: false,
+    }
+  }
   const records = await db.localPinAuth.where('storeId').equals(user.storeId).toArray()
   return {
     memberships: records
@@ -67,6 +130,7 @@ export async function createMobileCashier({
   pin,
   confirmPin,
   avatarFile = null,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   requireOwner(user)
   const hasNameParts = firstName !== undefined || lastName !== undefined
@@ -86,6 +150,34 @@ export async function createMobileCashier({
   const mime = avatarFile ? validateAvatarFile(avatarFile) : null
   const avatarDataUrl = avatarFile ? await fileToDataUrl(avatarFile) : null
   if (avatarFile && !avatarDataUrl) throw new Error('Could not read the selected profile picture.')
+
+  if (!isLocalOnlyMode()) {
+    const first = cleanFirstName || cleanName.split(/\s+/)[0] || cleanName
+    const last = cleanLastName || cleanName.split(/\s+/).slice(1).join(' ') || cleanName
+    const created = await staffApiRequest(`/stores/${encodeURIComponent(user.storeId)}/staff`, {
+      method: 'POST',
+      body: {
+        firstName: first,
+        lastName: last,
+        mobileNumber: normalizedMobile,
+        pin,
+      },
+      fetchImpl,
+    })
+    let row = created?.data
+    if (avatarDataUrl && row?.user_id != null) {
+      const avatarRes = await staffApiRequest(
+        `/stores/${encodeURIComponent(user.storeId)}/users/${encodeURIComponent(row.user_id)}/avatar`,
+        {
+          method: 'POST',
+          body: { imageDataUrl: avatarDataUrl },
+          fetchImpl,
+        },
+      )
+      if (avatarRes?.data) row = avatarRes.data
+    }
+    return publicBackendCashier(row)
+  }
   const userId = createSecureUuid()
   const avatarPath = mime ? buildAvatarObjectPath(user.storeId, userId, mime) : null
   const verifier = await derivePinVerifier(pin)
@@ -131,9 +223,10 @@ export async function updateCashierInformation({
   lastName,
   displayName,
   mobileNumber,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   requireOwner(user)
-  const current = await findCashier(user, employeeId)
+  const targetId = requireCashierId(employeeId)
   const hasNameParts = firstName !== undefined || lastName !== undefined
   const cleanedFirstName = normalizeNamePart(firstName)
   const cleanedLastName = normalizeNamePart(lastName)
@@ -145,6 +238,23 @@ export async function updateCashierInformation({
     throw new Error('Cashier first and last names are required.')
   }
   if (!normalizedMobile) throw new Error('Enter a valid Philippine mobile number (+639XXXXXXXXX).')
+
+  if (!isLocalOnlyMode()) {
+    const first = cleanedFirstName || cleanedName.split(/\s+/)[0] || cleanedName
+    const last = cleanedLastName || cleanedName.split(/\s+/).slice(1).join(' ') || cleanedName
+    const updated = await staffApiRequest(`/stores/${encodeURIComponent(user.storeId)}/staff/${encodeURIComponent(targetId)}`, {
+      method: 'PATCH',
+      body: {
+        firstName: first,
+        lastName: last,
+        mobileNumber: normalizedMobile,
+      },
+      fetchImpl,
+    })
+    return publicBackendCashier(updated?.data)
+  }
+
+  const current = await findCashier(user, targetId)
 
   const updated = {
     ...current,
@@ -176,9 +286,28 @@ export async function updateCashierInformation({
   return publicCashier(updated)
 }
 
-export async function updateCashierAvatar({ user, employeeId, file } = {}) {
+export async function updateCashierAvatar({ user, employeeId, file, fetchImpl = globalThis.fetch } = {}) {
   requireOwner(user)
-  const current = await findCashier(user, employeeId)
+  const targetId = requireCashierId(employeeId)
+  if (!isLocalOnlyMode()) {
+    if (!file) {
+      await staffApiRequest(`/stores/${encodeURIComponent(user.storeId)}/users/${encodeURIComponent(targetId)}/avatar`, {
+        method: 'DELETE',
+        fetchImpl,
+      })
+      return { avatar_path: null }
+    }
+    validateAvatarFile(file)
+    const dataUrl = await fileToDataUrl(file)
+    if (!dataUrl) throw new Error('Could not read the selected profile picture.')
+    const res = await staffApiRequest(`/stores/${encodeURIComponent(user.storeId)}/users/${encodeURIComponent(targetId)}/avatar`, {
+      method: 'POST',
+      body: { imageDataUrl: dataUrl },
+      fetchImpl,
+    })
+    return { avatar_path: res?.data?.profile_picture || null }
+  }
+  const current = await findCashier(user, targetId)
   if (!file) {
     await db.localPinAuth.update(current.mobileNumber, {
       avatarPath: null,
@@ -204,11 +333,21 @@ export async function resetCashierPin({
   employeeId,
   newPin,
   confirmPin,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   requireOwner(user)
-  const current = await findCashier(user, employeeId)
+  const targetId = requireCashierId(employeeId)
   if (!isValidPin(newPin)) throw new Error('New PIN must be exactly 6 numeric digits.')
   if (newPin !== confirmPin) throw new Error('PIN entries do not match.')
+  if (!isLocalOnlyMode()) {
+    await staffApiRequest(`/stores/${encodeURIComponent(user.storeId)}/staff/${encodeURIComponent(targetId)}`, {
+      method: 'PATCH',
+      body: { pin: newPin },
+      fetchImpl,
+    })
+    return true
+  }
+  const current = await findCashier(user, targetId)
   const verifier = await derivePinVerifier(newPin)
   await db.localPinAuth.update(current.mobileNumber, {
     saltHex: verifier.saltHex,
@@ -221,9 +360,18 @@ export async function resetCashierPin({
   return true
 }
 
-async function setCashierStatus({ user, employeeId, status }) {
+async function setCashierStatus({ user, employeeId, status, fetchImpl = globalThis.fetch }) {
   requireOwner(user)
-  const current = await findCashier(user, employeeId)
+  const targetId = requireCashierId(employeeId)
+  if (!isLocalOnlyMode()) {
+    await staffApiRequest(`/stores/${encodeURIComponent(user.storeId)}/staff/${encodeURIComponent(targetId)}`, {
+      method: 'PATCH',
+      body: { status: status === 'inactive' ? 'disabled' : 'active' },
+      fetchImpl,
+    })
+    return true
+  }
+  const current = await findCashier(user, targetId)
   await db.localPinAuth.update(current.mobileNumber, {
     status,
     updatedAt: new Date().toISOString(),
@@ -231,18 +379,26 @@ async function setCashierStatus({ user, employeeId, status }) {
   return true
 }
 
-export async function disableCashier({ user, employeeId } = {}) {
-  return setCashierStatus({ user, employeeId, status: 'inactive' })
+export async function disableCashier({ user, employeeId, fetchImpl } = {}) {
+  return setCashierStatus({ user, employeeId, status: 'inactive', fetchImpl })
 }
 
-export async function enableCashier({ user, employeeId } = {}) {
-  return setCashierStatus({ user, employeeId, status: 'active' })
+export async function enableCashier({ user, employeeId, fetchImpl } = {}) {
+  return setCashierStatus({ user, employeeId, status: 'active', fetchImpl })
 }
 
-export async function deleteCashier({ user, employeeId } = {}) {
+export async function deleteCashier({ user, employeeId, fetchImpl = globalThis.fetch } = {}) {
   requireOwner(user)
-  const current = await findCashier(user, employeeId)
+  const targetId = requireCashierId(employeeId)
+  if (!isLocalOnlyMode()) {
+    await staffApiRequest(`/stores/${encodeURIComponent(user.storeId)}/staff/${encodeURIComponent(targetId)}`, {
+      method: 'DELETE',
+      fetchImpl,
+    })
+    return true
+  }
+  const current = await findCashier(user, targetId)
   await db.localPinAuth.delete(current.mobileNumber)
-  await purgeCachedAvatarLocally(user.storeId, employeeId)
+  await purgeCachedAvatarLocally(user.storeId, targetId)
   return true
 }

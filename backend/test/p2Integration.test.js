@@ -11,19 +11,62 @@ const id = n => `${String(n).padStart(8, '0')}-1111-4111-8111-111111111111`
 
 test('sync HTTP boundary authenticates roles, rejects cross-store/device/actor manipulation and preserves operation IDs', async () => {
   let revoked = false, writes = 0
-  const ledger = new Map()
   const authStack = {
     requireSupabaseAuth: requireSupabaseAuth({ verifyAccessToken: async token => ['owner', 'cashier'].includes(token) ? { userId: id(1), role: 'authenticated' } : null }),
     requireStorePermission: (storeIdSource, permission) => requireStorePermission({ storeIdSource, permission, authorizationService: { getStoreAccess: async ({ storeId, request }) => ({ membership: { status: storeId === id(2) ? 'active' : 'disabled', role: request.get('authorization').includes('owner') ? 'owner' : 'cashier' }, store: { status: 'active' }, permissions: ['sales.create', 'catalog.read'] }) } }),
   }
   const app = express(); app.use(express.json())
-  app.use('/api', createSyncRouter({ authStack, clientFactory: async ({ accessToken }) => ({ rpc: async (name, args) => {
-    if (name === 'assert_store_device') return { data: { user_id: id(1), store_id: id(2), device_id: id(3), role: accessToken, status: revoked ? 'revoked' : 'active' } }
-    if (!ledger.has(args.operation)) { writes++; ledger.set(args.operation, { status: 'applied', sale_id: id(4), receipt_number: `R-${id(4)}`, total: 10 }) }
-    return { data: ledger.get(args.operation) }
-  } }) }))
+  app.use('/api', createSyncRouter({
+    authStack,
+    clientFactory: async ({ accessToken }) => ({
+      from(table) {
+        const filters = []
+        let payload = null
+        let op = 'select'
+        const builder = {
+          select() { return builder },
+          insert(row) { op = 'insert'; payload = row; return builder },
+          update(row) { op = 'update'; payload = row; return builder },
+          eq(col, val) { filters.push([col, val]); return builder },
+          in(col, vals) { filters.push([col, vals]); return builder },
+          limit() { return builder },
+          maybeSingle() {
+            if (table === 'users') return Promise.resolve({ data: { user_id: id(1), store_id: id(2), role: accessToken, status: revoked ? 'disabled' : 'active' }, error: null })
+            if (table === 'store') return Promise.resolve({ data: { store_id: id(2) }, error: null })
+            if (table === 'pos') return Promise.resolve({ data: { pos_id: 10 }, error: null })
+            if (table === 'inventory') return Promise.resolve({ data: { inventory_id: 20, quantity: 50 }, error: null })
+            return Promise.resolve({ data: null, error: null })
+          },
+          single() {
+            if (table === 'sales' && op === 'insert') {
+              writes++
+              return Promise.resolve({ data: { sale_id: 300 + writes, receipt_number: payload.receipt_number, ...payload }, error: null })
+            }
+            if (table === 'pos' && op === 'insert') return Promise.resolve({ data: { pos_id: 10, ...payload }, error: null })
+            return Promise.resolve({ data: { id: 1, ...payload }, error: null })
+          },
+          then(resolve, reject) {
+            if (table === 'products') {
+              return Promise.resolve({
+                data: [{ product_id: 101, store_id: id(2), name: 'Rice', unit_label: 'kg', conversion_factor: 1, selling_price: 55, purchase_cost: 40 }],
+                error: null,
+              }).then(resolve, reject)
+            }
+            if (table === 'inventory') {
+              return Promise.resolve({
+                data: [{ inventory_id: 20, product_id: 101, store_id: id(2), quantity: 50, reorder_level: 2 }],
+                error: null,
+              }).then(resolve, reject)
+            }
+            return Promise.resolve({ data: [], error: null }).then(resolve, reject)
+          },
+        }
+        return builder
+      },
+    }),
+  }))
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening')
-  const body = { target_store: id(2), device: id(3), operation: id(5), payload: { items: [] } }
+  const body = { target_store: id(2), device: id(3), operation: id(5), payload: { items: [{ product_id: 101, name: 'Rice', unit_label: 'kg', quantity: 1, unit_price: 55 }] } }
   const send = (token, data = body, store = id(2)) => fetch(`http://127.0.0.1:${server.address().port}/api/stores/${store}/sync/complete_sale`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
   try {
     assert.equal((await send('invalid')).status, 401)

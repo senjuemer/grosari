@@ -21,20 +21,32 @@ function resetState() {
   Object.assign(state, {
     failure: null,
     hiddenMemberships: new Set(),
-    hiddenPermissions: new Set(),
+    hiddenStores: new Set(),
     memberships: new Map([
-      [`${ownerId}:${storeId}`, { role: 'owner', status: 'active' }],
-      [`${cashierId}:${storeId}`, { role: 'cashier', status: 'active' }],
+      [`${ownerId}:${storeId}`, { user_id: ownerId, store_id: storeId, role: 'owner', status: 'active' }],
+      [`${cashierId}:${storeId}`, { user_id: cashierId, store_id: storeId, role: 'cashier', status: 'active' }],
     ]),
-    stores: new Map([[storeId, { status: 'active' }]]),
-    permissions: { owner: ['catalog.read'], cashier: ['catalog.read'] },
-    products: [{ id: 'product-1', store_id: storeId, category_id: 'cat', name: 'Rice', description: '', image_path: null, updated_at: '2026-01-01', archived_at: null }],
-    variants: [{ id: 'variant-1', store_id: storeId, product_id: 'product-1', base_unit_id: 'unit-1', sku: 'RICE', name: 'Default', reorder_level: 1, archived_at: null }],
-    units: [{ id: 'unit-1', store_id: storeId, code: 'kg', name: 'Kilogram', fractional: false }],
-    productUnits: [{ id: 'pu-1', store_id: storeId, variant_id: 'variant-1', unit_id: 'unit-1', factor: 1, selling_price: 50, archived_at: null }],
-    barcodes: [{ store_id: storeId, product_unit_id: 'pu-1', barcode: '123' }],
-    balances: [{ store_id: storeId, variant_id: 'variant-1', quantity: 10, version: 1 }],
-    costs: [{ store_id: storeId, variant_id: 'variant-1', purchase_cost: 40 }],
+    stores: new Map([[storeId, { store_id: storeId }]]),
+    products: [{
+      product_id: 'product-1',
+      store_id: storeId,
+      category: 'Grains',
+      sku: 'RICE',
+      name: 'Rice',
+      description: '',
+      unit_code: 'kg',
+      unit_label: 'Kilogram',
+      conversion_factor: 1,
+      purchase_cost: 40,
+      selling_price: 50,
+      barcode: '123',
+      is_default: true,
+      image_path: null,
+      supplier: null,
+      expiration_date: null,
+      updated_at: '2026-01-01',
+    }],
+    inventory: [{ inventory_id: 'inv-1', store_id: storeId, product_id: 'product-1', quantity: 10, reorder_level: 1, updated_at: '2026-01-01' }],
     readerCalls: [],
     requests: [],
   })
@@ -42,15 +54,10 @@ function resetState() {
 
 function tableRows(table) {
   return {
-    store_memberships: state.memberships,
-    stores: state.stores,
+    users: state.memberships,
+    store: state.stores,
     products: state.products,
-    product_variants: state.variants,
-    units_of_measure: state.units,
-    product_units: state.productUnits,
-    product_barcodes: state.barcodes,
-    inventory_balances: state.balances,
-    product_costs: state.costs,
+    inventory: state.inventory,
   }[table]
 }
 
@@ -71,19 +78,19 @@ function createMockClient(accessToken) {
         maybeSingle() {
           if (state.failure) return Promise.resolve({ data: null, error: state.failure })
           const get = (name) => filters.find(([column]) => column === name)?.[1]
-          if (table === 'store_memberships') {
+          if (table === 'users') {
             if (tokenUser && get('user_id') !== tokenUser) return Promise.resolve({ data: null, error: null })
             const key = `${get('user_id')}:${get('store_id')}`
             return Promise.resolve({ data: state.hiddenMemberships.has(key) ? null : state.memberships.get(key) || null, error: null })
           }
-          if (table === 'stores') return Promise.resolve({ data: state.stores.get(get('id')) || null, error: null })
+          if (table === 'store') {
+            const target = get('store_id')
+            return Promise.resolve({ data: state.hiddenStores.has(target) ? null : state.stores.get(target) || null, error: null })
+          }
           return Promise.resolve({ data: null, error: null })
         },
         then(resolve, reject) {
           if (state.failure) return Promise.resolve({ data: null, error: state.failure }).then(resolve, reject)
-          const role = filters.find(([column]) => column === 'roles.code')?.[1]
-          const data = state.hiddenPermissions.has(role) ? [] : (state.permissions[role] || []).map((code) => ({ roles: { code: role }, permissions: { code } }))
-          if (table === 'role_permissions') return Promise.resolve({ data, error: null }).then(resolve, reject)
           const storeFilter = filters.find(([column]) => column === 'store_id')?.[1]
           const rows = Array.isArray(tableRows(table)) ? tableRows(table) : []
           const filtered = rows.filter((row) => filters.every(([column, value]) => row[column] === value))
@@ -157,17 +164,15 @@ describe('complete detached Supabase inventory pipeline', () => {
     assert.doesNotMatch(JSON.stringify(ownerResult.body), /owner-token|cashier-token|authorization/i)
   })
 
-  test('denies invalid IDs, cross-store access, missing/inactive membership, inactive store, and denied permission', async () => {
+  test('denies invalid IDs, cross-store access, missing/inactive membership, and missing store', async () => {
     const auth = { Authorization: `Bearer ${await token(privateKey, ownerId, 'owner')}` }
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/not-a-uuid/inventory`, { headers: auth }))).status, 400)
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${otherStoreId}/inventory`, { headers: auth }))).status, 403)
     state.memberships.delete(`${ownerId}:${storeId}`)
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: auth }))).status, 403)
-    state.memberships.set(`${ownerId}:${storeId}`, { role: 'owner', status: 'disabled' })
+    state.memberships.set(`${ownerId}:${storeId}`, { user_id: ownerId, store_id: storeId, role: 'owner', status: 'disabled' })
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: auth }))).status, 403)
-    state.memberships.set(`${ownerId}:${storeId}`, { role: 'owner', status: 'active' }); state.stores.set(storeId, { status: 'disabled' })
-    assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: auth }))).status, 403)
-    state.stores.set(storeId, { status: 'active' }); state.permissions.owner = []
+    state.memberships.set(`${ownerId}:${storeId}`, { user_id: ownerId, store_id: storeId, role: 'owner', status: 'active' }); state.stores.delete(storeId)
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: auth }))).status, 403)
     assert.equal(state.readerCalls.length, 0)
   })
@@ -177,18 +182,16 @@ describe('complete detached Supabase inventory pipeline', () => {
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: { Authorization: 'Bearer invalid' } }))).status, 401)
     state.hiddenMemberships.add(`${ownerId}:${storeId}`)
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: { Authorization: `Bearer ${await token(privateKey, ownerId, 'owner')}` } }))).status, 403)
-    state.hiddenMemberships.clear(); state.hiddenPermissions.add('owner')
+    state.hiddenMemberships.clear(); state.hiddenStores.add(storeId)
     assert.equal((await responseJson(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: { Authorization: `Bearer ${await token(privateKey, ownerId, 'owner')}` } }))).status, 403)
     assert.equal(state.readerCalls.length, 0)
   })
 
   test('handles empty inventory, malformed records, query failures, and cleans context after errors', async () => {
-    state.products = []; state.variants = []; state.productUnits = []; state.barcodes = []; state.balances = []; state.costs = []
+    state.products = []; state.inventory = []
     const empty = await responseJson(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: { Authorization: `Bearer ${await token(privateKey, ownerId, 'owner')}` } }))
     assert.deepEqual(empty.body.products, [])
-    state.products = [{ id: 'product-1', store_id: storeId, category_id: 'cat', name: 'Rice', archived_at: null }]
-    state.variants = [{ id: 'variant-1', store_id: storeId, product_id: 'product-1', base_unit_id: 'unit-1', sku: 'RICE', name: 'Default', reorder_level: 1, archived_at: null }]
-    state.productUnits = []
+    state.products = [{ product_id: 'product-1', store_id: storeId, category: 'Grains', name: 'Rice', conversion_factor: -1, selling_price: 50 }]
     const malformed = await responseJson(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: { Authorization: `Bearer ${await token(privateKey, ownerId, 'owner')}` } }))
     assert.equal(malformed.status, 500)
     state.failure = new Error('query failure')

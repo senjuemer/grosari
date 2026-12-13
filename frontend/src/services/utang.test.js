@@ -67,51 +67,118 @@ describe('Utang credit sales, partial initial payments, stock caps, repayments, 
     expect(await db.appRecords.count()).toBe(0)
   })
 
-  it('rejects excess stock quantities using shared POS stock limits before RPC dispatch', async () => {
-    const rpc = vi.fn()
+  it('rejects excess stock quantities using shared POS stock limits before 10-table writes', async () => {
+    const from = vi.fn()
     await expect(createUtang({
       user,
       customerId: CUSTOMER_ID,
       customerName: 'Ana Cruz',
       items: [{ productId: BREAD_VAR, unitId: BREAD_UNIT, quantity: 99 }],
       products: catalogProducts,
-      client: { rpc },
+      client: { from },
       allowHosted: true,
     })).rejects.toThrow(/Insufficient stock/)
-    expect(rpc).not.toHaveBeenCalled()
+    expect(from).not.toHaveBeenCalled()
   })
 
   it('executes full partial-pay Coffee ₱15 (paid ₱10 -> ₱5 utang), adds Bread ₱20 (-> ₱25), collects ₱10 (-> ₱15) and ₱15 (-> ₱0) consistently', async () => {
-    let outstandingPesos = 0
-    const rpc = vi.fn(async (fn, args) => {
-      if (fn === 'complete_sale') {
-        const saleId = args.payload.initial_payment === '10.00'
-          ? 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-          : 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-        const total = args.payload.initial_payment === '10.00' ? 15 : 20
-        const init = Number(args.payload.initial_payment || 0)
-        outstandingPesos += total - init
-        return { data: { status: 'applied', sale_id: saleId, receipt_number: `R-${saleId}`, total }, error: null }
-      }
-      if (fn === 'collect_credit') {
-        if (args.payload.amount > outstandingPesos) {
-          return { data: null, error: { message: 'Payment exceeds outstanding balance' } }
+    const tables = {
+      pos: [],
+      sales: [],
+      inventory: [
+        { inventory_id: 1, store_id: STORE_ID, product_id: COFFEE_VAR, quantity: 10 },
+        { inventory_id: 2, store_id: STORE_ID, product_id: BREAD_VAR, quantity: 5 },
+      ],
+      utang: [],
+      sync: [],
+    }
+    const client = {
+      from(table) {
+        const filters = []
+        let op = 'select'
+        let payload = null
+        let inFilter = null
+        const applyFilters = (rows) => rows.filter((r) => {
+          for (const [col, val] of filters) {
+            if (col === 'sales.pos.store_id') {
+              if (r.sales?.pos?.store_id !== val) return false
+            } else if (r[col] !== val) {
+              return false
+            }
+          }
+          if (inFilter && !inFilter[1].includes(r[inFilter[0]])) return false
+          return true
+        })
+        const builder = {
+          select: () => builder,
+          insert: (row) => { op = 'insert'; payload = row; return builder },
+          update: (row) => { op = 'update'; payload = row; return builder },
+          eq: (col, val) => { filters.push([col, val]); return builder },
+          in: (col, vals) => { inFilter = [col, vals]; return builder },
+          order: () => builder,
+          limit: () => builder,
+          maybeSingle: async () => {
+            if (table === 'pos') {
+              const found = applyFilters(tables.pos)[0] || null
+              return { data: found, error: null }
+            }
+            if (table === 'inventory') {
+              const found = applyFilters(tables.inventory)[0] || null
+              return { data: found, error: null }
+            }
+            return { data: null, error: null }
+          },
+          single: async () => {
+            if (op === 'insert') {
+              if (table === 'pos') {
+                const row = { pos_id: tables.pos.length + 1, ...payload }
+                tables.pos.push(row)
+                return { data: row, error: null }
+              }
+              if (table === 'sales') {
+                const pos = tables.pos.find((p) => p.pos_id === payload.pos_id)
+                const row = { sale_id: tables.sales.length + 1, ...payload, pos }
+                tables.sales.push(row)
+                return { data: row, error: null }
+              }
+              if (table === 'utang') {
+                const sale = tables.sales.find((s) => s.sale_id === payload.sale_id)
+                const row = { utang_id: 100 + tables.utang.length + 1, ...payload, sales: sale }
+                tables.utang.push(row)
+                return { data: row, error: null }
+              }
+            }
+            if (op === 'update' && table === 'utang') {
+              const target = applyFilters(tables.utang)[0]
+              if (target) Object.assign(target, payload)
+              return { data: target || null, error: null }
+            }
+            return { data: null, error: null }
+          },
+          then: (resolve, reject) => {
+            if (op === 'update' && table === 'inventory') {
+              const target = applyFilters(tables.inventory)[0]
+              if (target) Object.assign(target, payload)
+              return Promise.resolve({ data: target ? [target] : [], error: null }).then(resolve, reject)
+            }
+            if (op === 'insert' && table === 'sync') {
+              tables.sync.push({ sync_id: tables.sync.length + 1, ...payload })
+              return Promise.resolve({ data: null, error: null }).then(resolve, reject)
+            }
+            return Promise.resolve({ data: applyFilters(tables[table] || []), error: null }).then(resolve, reject)
+          },
+          catch: () => Promise.resolve({ data: null, error: null }),
         }
-        outstandingPesos -= Number(args.payload.amount)
-        const paymentId = args.payload.amount === 10
-          ? 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-          : 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
-        return { data: { status: 'applied', payment_id: paymentId, amount: args.payload.amount, outstanding: outstandingPesos }, error: null }
-      }
-      return { data: null, error: null }
-    })
-    const client = { rpc }
+        return builder
+      },
+    }
 
     // Step 1: Buy Coffee ₱15, pay ₱10 immediately -> ₱5 added to Utang
     const coffeeSale = await createUtang({
       user,
       customerId: CUSTOMER_ID,
       customerName: 'Ana Cruz',
+      customerContact: '+639171234567',
       items: [{ productId: COFFEE_VAR, unitId: COFFEE_UNIT, quantity: 1 }],
       products: catalogProducts,
       initialPaymentCentavos: 1000,
@@ -125,6 +192,11 @@ describe('Utang credit sales, partial initial payments, stock caps, repayments, 
     expect(coffeeSale.initialPaymentCentavos).toBe(1000)
     expect(coffeeSale.creditPrincipalCentavos).toBe(500)
     expect((await db.storeProducts.get([STORE_ID, COFFEE_VAR])).stockBase).toBe(9)
+    expect(tables.utang[0].contact_number).toBe(639171234567)
+    // Reset total utang rows for Step 2 with clean principal balances mirroring the two credit sales:
+    tables.utang[0].principal_amount = 5
+    tables.utang[0].paid_amount = 0
+    tables.utang[0].status = 'unpaid'
 
     // Step 2: Add Bread ₱20 -> ₱25 total Utang
     const breadSale = await createUtang({
@@ -144,7 +216,7 @@ describe('Utang credit sales, partial initial payments, stock caps, repayments, 
     // Step 3: Collect ₱10 partial payment -> ₱15 remaining; overpayment rejected
     const pay1 = await recordUtangPayment({
       user,
-      customerId: CUSTOMER_ID,
+      customerId: null,
       customerName: 'Ana Cruz',
       amountCentavos: 1000,
       method: 'cash',
@@ -157,7 +229,7 @@ describe('Utang credit sales, partial initial payments, stock caps, repayments, 
 
     await expect(recordUtangPayment({
       user,
-      customerId: CUSTOMER_ID,
+      customerId: null,
       customerName: 'Ana Cruz',
       amountCentavos: 2000,
       method: 'cash',
@@ -168,7 +240,7 @@ describe('Utang credit sales, partial initial payments, stock caps, repayments, 
     // Step 4: Collect final ₱15 -> ₱0 remaining
     const pay2 = await recordUtangPayment({
       user,
-      customerId: CUSTOMER_ID,
+      customerId: null,
       customerName: 'Ana Cruz',
       amountCentavos: 1500,
       method: 'cash',

@@ -1,6 +1,7 @@
 import 'dotenv/config'
 import { readLocalPostgresConfig } from './localPostgres.js'
 import { readLocalMysqlConfig } from './localMysql.js'
+import { normalizeSupabaseSecretKey } from './supabaseClient.js'
 
 const BACKEND_MODES = new Set(['local', 'mysql', 'supabase'])
 
@@ -10,13 +11,17 @@ export function readBackendConfig(environment = process.env) {
 
   const nodeEnv = environment.NODE_ENV || 'development'
   const required = backendMode === 'mysql'
-    ? ['JWT_SECRET', 'DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME']
+    ? [...(nodeEnv === 'production' ? ['JWT_SECRET'] : []), 'DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME']
     : backendMode === 'supabase'
       ? ['SUPABASE_URL']
       : nodeEnv === 'production'
         ? ['JWT_SECRET']
         : []
-  const missing = required.filter((name) => !environment[name])
+  const missing = required.filter((name) => (
+    name === 'DB_PASSWORD'
+      ? environment[name] === undefined
+      : !environment[name]
+  ))
   if (missing.length) throw new Error(`Missing required environment variables: ${missing.join(', ')}`)
   if (environment.JWT_SECRET && Buffer.byteLength(environment.JWT_SECRET, 'utf8') < 32) {
     throw new Error('JWT_SECRET must be at least 32 bytes long.')
@@ -64,6 +69,7 @@ export function readBackendConfig(environment = process.env) {
   // In production supabase mode with business operations enabled, the
   // publishable key is required so the backend can create user-scoped clients.
   const supabasePublishableKey = environment.SUPABASE_PUBLISHABLE_KEY || ''
+  const supabaseServiceRoleKey = normalizeSupabaseSecretKey(environment.SUPABASE_SERVICE_ROLE_KEY || '')
   if (backendMode === 'supabase' && enableHostedBusinessOperations && !supabasePublishableKey) {
     throw new Error('SUPABASE_PUBLISHABLE_KEY is required when hosted business operations are enabled.')
   }
@@ -82,7 +88,7 @@ export function readBackendConfig(environment = process.env) {
     enableHostedBusinessOperations,
     mysqlSync: {
       enabled: environment.ENABLE_MYSQL_SYNC_API === 'true',
-      supabaseServiceRoleKey: environment.SUPABASE_SERVICE_ROLE_KEY || '',
+      supabaseServiceRoleKey,
       pgConnectionString: environment.SYNC_PG_CONNECTION_STRING || '',
     },
     supabase: {
@@ -90,8 +96,10 @@ export function readBackendConfig(environment = process.env) {
       issuer: environment.SUPABASE_ISSUER || (supabaseUrl ? `${supabaseUrl}/auth/v1` : ''),
       audience: environment.SUPABASE_AUDIENCE || 'authenticated',
       jwksUrl: supabaseJwksUrl,
+      serviceRoleKey: supabaseServiceRoleKey,
     },
     supabasePublishableKey,
+    supabaseServiceRoleKey,
     otp: {
       devEcho: environment.OTP_DEV_ECHO === 'true',
       tokenSecret: environment.OTP_TOKEN_SECRET || '',
@@ -102,13 +110,13 @@ export function readBackendConfig(environment = process.env) {
       twilioFromNumber: environment.TWILIO_FROM_NUMBER || '',
     },
     database: {
-      host: environment.DB_HOST,
+      host: environment.DB_HOST || '',
       port: Number(environment.DB_PORT || 3306),
-      user: environment.DB_USER,
-      password: environment.DB_PASSWORD,
-      database: environment.DB_NAME,
+      user: environment.DB_USER || '',
+      password: environment.DB_PASSWORD ?? '',
+      database: environment.DB_NAME || '',
       waitForConnections: true,
-      connectionLimit: 10,
+      connectionLimit: Number(environment.DB_CONNECTION_LIMIT || 10),
       queueLimit: 0,
       charset: 'utf8mb4',
     },

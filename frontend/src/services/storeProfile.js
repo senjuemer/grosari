@@ -3,6 +3,17 @@ import { db } from '../database/localDb'
 import { supabase } from './supabase'
 import { isHostedSyncEnabled } from './sync'
 import { listStaff } from './staffManagement'
+import { fromDbPhMobile, toDbPhMobile } from '../utils/phMobile'
+import { formatFullName } from '../utils/name'
+
+function toDbId(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
+  if (typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value.trim())) {
+    const n = Number(value.trim())
+    return Number.isSafeInteger(n) ? n : value.trim()
+  }
+  return value
+}
 
 const ACTOR_NAME_PREFIX = 'grosari:actor-name:v1:'
 const STAFF_NAMES_PREFIX = 'grosari:staff-names:v1:'
@@ -51,11 +62,14 @@ function emitStoreProfileUpdated(storeId, profile) {
 }
 
 export function extractProfileFields(raw = {}) {
+  const formattedContact = raw?.contact_number != null
+    ? (fromDbPhMobile(raw.contact_number) || cleanText(raw.contact_number, 120))
+    : cleanText(raw?.contact ?? raw?.contactNumber ?? '', 120)
   return {
-    storeName: cleanText(raw?.storeName ?? raw?.name ?? '', 160),
+    storeName: cleanText(raw?.storeName ?? raw?.store_name ?? raw?.name ?? '', 160),
     owner: cleanText(raw?.owner ?? raw?.ownerName ?? raw?.owner_name ?? '', 160),
     address: cleanText(raw?.address ?? '', 500),
-    contact: cleanText(raw?.contact ?? raw?.contactNumber ?? raw?.contact_number ?? '', 120),
+    contact: formattedContact,
     receiptMessage: cleanText(raw?.receiptMessage ?? raw?.receipt_message ?? raw?.footerNote ?? raw?.message ?? '', 300) || DEFAULT_RECEIPT_MESSAGE,
   }
 }
@@ -103,13 +117,17 @@ export function resolveThreeWayConflict(baseRaw, localRaw, cloudRaw) {
 }
 
 export function normalizeStoreProfile(raw, fallbackStore = {}) {
-  const storeId = raw?.storeId || raw?.id || fallbackStore?.storeId || fallbackStore?.id || null
+  const rawStoreId = raw?.storeId ?? raw?.store_id ?? raw?.id ?? fallbackStore?.storeId ?? fallbackStore?.id ?? null
+  const storeId = rawStoreId != null ? String(rawStoreId) : null
+  const formattedContact = raw?.contact_number != null
+    ? (fromDbPhMobile(raw.contact_number) || cleanText(raw.contact_number, 120))
+    : cleanText(raw?.contact ?? raw?.contactNumber ?? fallbackStore?.contact ?? fallbackStore?.contactNumber ?? '', 120)
   return {
     storeId,
-    storeName: cleanText(raw?.storeName ?? raw?.name ?? fallbackStore?.storeName ?? fallbackStore?.name ?? '', 160),
+    storeName: cleanText(raw?.storeName ?? raw?.store_name ?? raw?.name ?? fallbackStore?.storeName ?? fallbackStore?.name ?? '', 160),
     owner: cleanText(raw?.owner ?? raw?.ownerName ?? raw?.owner_name ?? fallbackStore?.owner ?? '', 160),
     address: cleanText(raw?.address ?? fallbackStore?.address ?? '', 500),
-    contact: cleanText(raw?.contact ?? raw?.contactNumber ?? raw?.contact_number ?? fallbackStore?.contact ?? fallbackStore?.contactNumber ?? '', 120),
+    contact: formattedContact,
     receiptMessage: cleanText(raw?.receiptMessage ?? raw?.receipt_message ?? raw?.footerNote ?? raw?.message ?? fallbackStore?.receiptMessage ?? fallbackStore?.footerNote ?? '', 300) || DEFAULT_RECEIPT_MESSAGE,
     timezone: raw?.timezone || fallbackStore?.timezone || 'Asia/Manila',
     currency: raw?.currency || fallbackStore?.currency || 'PHP',
@@ -141,11 +159,12 @@ export function readCachedStoreProfileSync(user) {
 
 export async function getCachedStoreProfile(user) {
   if (!user?.storeId) return normalizeStoreProfile({}, {})
+  const storeKey = String(user.storeId)
   try {
-    const row = await db.storeProfiles?.get(user.storeId)
+    const row = (await db.storeProfiles?.get(storeKey)) || (await db.storeProfiles?.get(user.storeId))
     if (row) {
-      const normalized = normalizeStoreProfile(row, { storeId: user.storeId, storeName: user.storeName || '' })
-      writeJson(`${STORE_PROFILE_SNAPSHOT_PREFIX}${user.storeId}`, normalized)
+      const normalized = normalizeStoreProfile(row, { storeId: storeKey, storeName: user.storeName || '' })
+      writeJson(`${STORE_PROFILE_SNAPSHOT_PREFIX}${storeKey}`, normalized)
       return normalized
     }
   } catch {
@@ -282,12 +301,13 @@ export async function fetchAndCacheActorProfile({ user, client = supabase, allow
   }
   try {
     const { data } = await client
-      .from('profiles')
-      .select('user_id, display_name')
-      .eq('user_id', user.id)
+      .from('users')
+      .select('user_id, first_name, last_name')
+      .eq('user_id', toDbId(user.id))
       .maybeSingle()
-    if (data?.display_name && !isEmailLike(data.display_name)) {
-      cacheActorDisplayName(user.id, data.display_name)
+    const displayName = data ? formatFullName({ firstName: data.first_name, lastName: data.last_name }) : ''
+    if (displayName && !isEmailLike(displayName)) {
+      cacheActorDisplayName(user.id, displayName)
     }
     if (user.storeRole === 'owner' && user.storeId) {
       const staff = await listStaff({ user, client }).catch(() => null)
@@ -295,26 +315,18 @@ export async function fetchAndCacheActorProfile({ user, client = supabase, allow
         cacheStoreStaffNames(user.storeId, staff.memberships)
       }
     }
-    return data?.display_name || null
+    return displayName || null
   } catch {
     return null
   }
 }
 
 async function queryCloudStoreRow({ storeId, client }) {
-  let response = await client
-    .from('stores')
-    .select('id, name, owner_name, address, contact, receipt_message, timezone, currency, settings_version, updated_at')
-    .eq('id', storeId)
+  const response = await client
+    .from('store')
+    .select('store_id, user_id, store_name, owner_name, business_type, address, contact_number, receipt_message, gcash_account_name, gcash_qr_path, timezone, currency, updated_at')
+    .eq('store_id', toDbId(storeId))
     .single()
-
-  if (response?.error && /owner_name|settings_version|column/i.test(response.error.message || '')) {
-    response = await client
-      .from('stores')
-      .select('id, name, address, contact, receipt_message, timezone, currency, updated_at')
-      .eq('id', storeId)
-      .single()
-  }
 
   if (response?.error || !response?.data) {
     return null
@@ -421,7 +433,7 @@ async function reconcileIncomingCloudProfile({ user, cloudRow }) {
 }
 
 export async function applyRealtimeStoreProfileUpdate(user, cloudRow) {
-  if (!user?.storeId || !cloudRow || cloudRow.id !== user.storeId) return null
+  if (!user?.storeId || !cloudRow || String(cloudRow.store_id ?? cloudRow.id) !== String(user.storeId)) return null
   return reconcileIncomingCloudProfile({ user, cloudRow })
 }
 
@@ -454,14 +466,15 @@ export async function fetchAndCacheCloudStoreProfile({ user, client = supabase, 
   return task
 }
 
-function buildRpcPayload(draft, expectedVersion = null) {
+function buildStoreUpdatePayload(draft) {
+  const dbContact = draft.contact ? toDbPhMobile(draft.contact) : null
   return {
-    name: draft.storeName,
+    store_name: draft.storeName,
     owner_name: draft.owner || '',
     address: draft.address || '',
-    contact: draft.contact || '',
+    contact_number: dbContact,
     receipt_message: draft.receiptMessage || DEFAULT_RECEIPT_MESSAGE,
-    ...(expectedVersion ? { expected_version: expectedVersion } : {}),
+    updated_at: new Date().toISOString(),
   }
 }
 
@@ -493,50 +506,16 @@ export async function flushPendingStoreProfileSync({ user, client = supabase, al
 
   const draft = extractProfileFields(current.pendingPayload)
 
-  const runRpc = async (draftValues, expectedVer) =>
-    client.rpc('update_store_profile', {
-      target_store: user.storeId,
-      payload: buildRpcPayload(draftValues, expectedVer),
-    })
+  const runUpdate = async (draftValues) =>
+    client
+      .from('store')
+      .update(buildStoreUpdatePayload(draftValues))
+      .eq('store_id', toDbId(user.storeId))
+      .select('*')
+      .single()
 
   try {
-    let { data, error } = await runRpc(draft, current.expectedVersion || current.settingsVersion || null)
-
-    if (error && String(error.message || '').includes('STORE_SETTINGS_CONFLICT')) {
-      const cloudRow = await queryCloudStoreRow({ storeId: user.storeId, client })
-      if (cloudRow) {
-        const cloudProfile = normalizeStoreProfile(
-          { ...cloudRow, storeId: user.storeId, source: 'cloud', pendingSync: false },
-          { storeId: user.storeId, storeName: user.storeName || '' },
-        )
-        const { merged, conflictingFields } = resolveThreeWayConflict(current.baseProfile, draft, cloudProfile)
-        if (conflictingFields.length === 0) {
-          if (profilesEqual(merged, cloudProfile)) {
-            await saveCachedStoreProfile(cloudProfile)
-            markLegacyDeviceSettingsResolved(user)
-            emitStoreProfileUpdated(user.storeId, cloudProfile)
-            return { status: 'synced', profile: cloudProfile }
-          }
-          const retryRes = await runRpc(merged, cloudProfile.settingsVersion)
-          data = retryRes.data
-          error = retryRes.error
-        } else {
-          const conflicted = normalizeStoreProfile(
-            {
-              ...current,
-              conflictCloud: cloudProfile,
-              conflictFields: conflictingFields,
-            },
-            { storeId: user.storeId },
-          )
-          await saveCachedStoreProfile(conflicted)
-          emitStoreProfileUpdated(user.storeId, conflicted)
-          return { status: 'conflict', profile: conflicted, cloudProfile, conflictFields: conflictingFields }
-        }
-      } else {
-        return { status: 'conflict', profile: current, cloudProfile: current.conflictCloud }
-      }
-    }
+    const { data, error } = await runUpdate(draft)
 
     if (error) {
       return { status: 'pending', error: String(error.message || ''), profile: current }
@@ -648,73 +627,17 @@ export async function saveStoreProfile({ user, values, client = supabase, forceO
       }
     }
 
-    const callSaveRpc = async (draftValues, versionToExpect) =>
-      client.rpc('update_store_profile', {
-        target_store: user.storeId,
-        payload: buildRpcPayload(draftValues, versionToExpect),
-      })
+    const callSaveUpdate = async (draftValues) =>
+      client
+        .from('store')
+        .update(buildStoreUpdatePayload(draftValues))
+        .eq('store_id', toDbId(user.storeId))
+        .select('*')
+        .single()
 
     try {
-      let wasAutoMerged = false
-      let { data, error } = await callSaveRpc(draft, expectedVersion)
-
-      if (error && String(error.message || '').includes('STORE_SETTINGS_CONFLICT') && !forceOverwrite) {
-        const cloudRow = await queryCloudStoreRow({ storeId: user.storeId, client }).catch(() => null)
-        const freshCloud = cloudRow
-          ? normalizeStoreProfile(
-              { ...cloudRow, storeId: user.storeId, source: 'cloud', pendingSync: false },
-              { storeId: user.storeId, storeName: user.storeName || '' },
-            )
-          : null
-
-        if (freshCloud) {
-          const { merged, conflictingFields } = resolveThreeWayConflict(baseFields, draft, freshCloud)
-          if (conflictingFields.length === 0) {
-            if (profilesEqual(merged, freshCloud)) {
-              await saveCachedStoreProfile(freshCloud)
-              markLegacyDeviceSettingsResolved(user)
-              emitStoreProfileUpdated(user.storeId, freshCloud)
-              return {
-                status: 'synced',
-                merged: true,
-                message: 'Changes saved successfully.',
-                profile: freshCloud,
-              }
-            }
-            wasAutoMerged = true
-            const retryRes = await callSaveRpc(merged, freshCloud.settingsVersion)
-            data = retryRes.data
-            error = retryRes.error
-          } else {
-            const conflictedRecord = normalizeStoreProfile(
-              {
-                ...pendingRecord,
-                conflictCloud: freshCloud,
-                conflictFields: conflictingFields,
-              },
-              { storeId: user.storeId },
-            )
-            await saveCachedStoreProfile(conflictedRecord)
-            emitStoreProfileUpdated(user.storeId, conflictedRecord)
-            return {
-              status: 'conflict',
-              message: 'These settings were changed on another device. Review the differences.',
-              profile: conflictedRecord,
-              cloudProfile: freshCloud,
-              conflictFields: conflictingFields,
-            }
-          }
-        } else {
-          await saveCachedStoreProfile(pendingRecord)
-          return {
-            status: 'conflict',
-            message: 'These settings were changed on another device. Review the differences.',
-            profile: pendingRecord,
-            cloudProfile: current.conflictCloud || null,
-            conflictFields: STORE_PROFILE_FIELDS,
-          }
-        }
-      }
+      const wasAutoMerged = false
+      const { data, error } = await callSaveUpdate(draft)
 
       if (error) {
         const msg = String(error.message || '')

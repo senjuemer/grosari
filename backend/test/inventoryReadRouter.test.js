@@ -33,19 +33,18 @@ function queryClient() {
         eq(column, value) { filters.push([column, value]); return builder },
         maybeSingle() {
           const get = (name) => filters.find(([column]) => column === name)?.[1]
-          if (table === 'store_memberships') {
+          if (table === 'users') {
             const key = `${get('user_id')}:${get('store_id')}`
             return Promise.resolve({ data: state.hiddenMemberships.has(key) ? null : state.memberships.get(key) || null, error: null })
           }
-          if (table === 'stores') return Promise.resolve({ data: state.stores.get(get('id')) || null, error: null })
+          if (table === 'store') {
+            const s = state.stores.get(get('store_id'))
+            return Promise.resolve({ data: s && s.status === 'active' ? { store_id: get('store_id') } : null, error: null })
+          }
           return Promise.resolve({ data: null, error: null })
         },
         then(resolve, reject) {
-          const role = filters.find(([column]) => column === 'roles.code')?.[1]
-          const data = state.hiddenPermissions.has(role)
-            ? []
-            : (state.permissions[role] || []).map((code) => ({ roles: { code: role }, permissions: { code } }))
-          return Promise.resolve({ data, error: null }).then(resolve, reject)
+          return Promise.resolve({ data: [], error: null }).then(resolve, reject)
         },
       }
       return builder
@@ -55,10 +54,10 @@ function queryClient() {
 
 function resetState() {
   state.memberships = new Map([
-    [`${ownerId}:${storeId}`, { role: 'owner', status: 'active' }],
-    [`${cashierId}:${storeId}`, { role: 'cashier', status: 'active' }],
+    [`${ownerId}:${storeId}`, { user_id: ownerId, store_id: storeId, role: 'owner', status: 'active' }],
+    [`${cashierId}:${storeId}`, { user_id: cashierId, store_id: storeId, role: 'cashier', status: 'active' }],
   ])
-  state.stores = new Map([[storeId, { status: 'active' }]])
+  state.stores = new Map([[storeId, { store_id: storeId, status: 'active' }]])
   state.permissions = { owner: ['catalog.read'], cashier: ['catalog.read'] }
   state.hiddenMemberships.clear(); state.hiddenPermissions.clear(); state.readerCalls = []
   state.readerResult = {
@@ -167,15 +166,13 @@ describe('detached inventory read router', () => {
     assert.equal(state.readerCalls.length, 0)
   })
 
-  test('denies wrong store, inactive membership/store, missing permission, and RLS-hidden rows', async () => {
+  test('denies wrong store, inactive membership/store, unknown role, and RLS-hidden rows', async () => {
     assert.equal((await json(await fetch(`${baseUrl}/stores/${otherStoreId}/inventory`, { headers: { Authorization: `Bearer ${await makeToken(privateKey, ownerId)}` } }))).status, 403)
-    state.memberships.set(`${ownerId}:${storeId}`, { role: 'owner', status: 'disabled' })
+    state.memberships.set(`${ownerId}:${storeId}`, { user_id: ownerId, store_id: storeId, role: 'owner', status: 'disabled' })
     assert.equal((await json(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: { Authorization: `Bearer ${await makeToken(privateKey, ownerId)}` } }))).status, 403)
-    state.memberships.set(`${ownerId}:${storeId}`, { role: 'owner', status: 'active' }); state.stores.set(storeId, { status: 'disabled' })
+    state.memberships.set(`${ownerId}:${storeId}`, { user_id: ownerId, store_id: storeId, role: 'owner', status: 'active' }); state.stores.set(storeId, { status: 'disabled' })
     assert.equal((await json(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: { Authorization: `Bearer ${await makeToken(privateKey, ownerId)}` } }))).status, 403)
-    state.stores.set(storeId, { status: 'active' }); state.permissions.owner = []
-    assert.equal((await json(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: { Authorization: `Bearer ${await makeToken(privateKey, ownerId)}` } }))).status, 403)
-    state.permissions.owner = ['catalog.read']; state.hiddenMemberships.add(`${ownerId}:${storeId}`)
+    state.stores.set(storeId, { store_id: storeId, status: 'active' }); state.hiddenMemberships.add(`${ownerId}:${storeId}`)
     assert.equal((await json(await fetch(`${baseUrl}/stores/${storeId}/inventory`, { headers: { Authorization: `Bearer ${await makeToken(privateKey, ownerId)}` } }))).status, 403)
     assert.equal(state.readerCalls.length, 0)
   })

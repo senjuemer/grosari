@@ -1,32 +1,40 @@
+function normalizeScopeId(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
+  if (typeof value === 'string' && value.trim()) return value.trim()
+  return ''
+}
+
 export function getLocalScope(user) {
+  const userId = normalizeScopeId(user?.id ?? user?.user_id)
+  const storeId = normalizeScopeId(user?.storeId ?? user?.store_id)
   if (
     !user ||
-    typeof user.id !== 'string' ||
-    !user.id.trim() ||
-    typeof user.storeId !== 'string' ||
-    !user.storeId.trim() ||
+    !userId ||
+    !storeId ||
     !['owner', 'cashier'].includes(user.storeRole)
   ) {
     throw new Error('A verified active account and store are required for local data.')
   }
 
   return Object.freeze({
-    userId: user.id,
-    storeId: user.storeId,
-    scopeKey: `${user.storeId}:${user.id}`,
+    userId,
+    storeId,
+    scopeKey: `${storeId}:${userId}`,
     storeRole: user.storeRole,
   })
 }
 
 export function scopedFields(scope) {
-  if (!scope?.userId || !scope?.storeId || scope.scopeKey !== `${scope.storeId}:${scope.userId}`) {
+  const userId = normalizeScopeId(scope?.userId)
+  const storeId = normalizeScopeId(scope?.storeId)
+  if (!userId || !storeId || scope.scopeKey !== `${storeId}:${userId}`) {
     throw new Error('A verified active account and store are required for local data.')
   }
-  return { userId: scope.userId, storeId: scope.storeId, scopeKey: scope.scopeKey }
+  return { userId, storeId, scopeKey: scope.scopeKey }
 }
 
 export function belongsToScope(record, scope) {
-  return Boolean(record && record.storeId === scope.storeId && record.userId === scope.userId && record.scopeKey === scope.scopeKey)
+  return Boolean(record && normalizeScopeId(record.storeId) === scope.storeId && normalizeScopeId(record.userId) === scope.userId && record.scopeKey === scope.scopeKey)
 }
 
 export function createSecureUuid(cryptoProvider = globalThis.crypto) {

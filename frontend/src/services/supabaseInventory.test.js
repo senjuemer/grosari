@@ -8,50 +8,86 @@ import {
   updateSupabaseProduct,
 } from './supabaseInventory'
 
-const user = { storeId: 'store-a', storeRole: 'owner' }
+const user = { storeId: 10, storeRole: 'owner' }
 
 function createClient({ data = {}, failingTable } = {}) {
   const calls = []
-  const rpcCalls = []
+  const writes = []
   return {
     calls,
-    rpcCalls,
-    rpc(name, args) {
-      rpcCalls.push({ name, args })
-      return Promise.resolve(
-        failingTable === name
-          ? { data: null, error: { message: 'permission denied' } }
-          : { data: { status: 'ok' }, error: null }
-      )
-    },
+    writes,
     from(table) {
-      const query = {
+      let currentOp = 'select'
+      let writePayload = null
+      let filters = []
+      const builder = {
         select(columns) {
-          calls.push({ table, columns })
-          return query
+          calls.push({ table, columns, op: currentOp, filters })
+          return builder
+        },
+        insert(row) {
+          currentOp = 'insert'
+          writePayload = row
+          writes.push({ table, op: 'insert', payload: row })
+          return builder
+        },
+        update(row) {
+          currentOp = 'update'
+          writePayload = row
+          writes.push({ table, op: 'update', payload: row })
+          return builder
+        },
+        delete() {
+          currentOp = 'delete'
+          writes.push({ table, op: 'delete' })
+          return builder
         },
         eq(column, value) {
-          calls[calls.length - 1].filters = [...(calls[calls.length - 1].filters || []), [column, value]]
-          return query
+          filters.push([column, value])
+          if (calls.length > 0 && calls[calls.length - 1].table === table) {
+            calls[calls.length - 1].filters = [...filters]
+          }
+          return builder
         },
-        is(column, value) {
-          calls[calls.length - 1].filters = [...(calls[calls.length - 1].filters || []), [column, value]]
-          return query
+        order(column, options) {
+          if (calls.length > 0) calls[calls.length - 1].order = [column, options]
+          return builder
         },
-        then(resolve) {
-          return Promise.resolve(
-            failingTable === table
-              ? { data: null, error: { message: 'permission denied' } }
-              : { data: data[table] || [], error: null }
-          ).then(resolve)
+        limit(value) {
+          if (calls.length > 0) calls[calls.length - 1].limit = value
+          return builder
         },
+        maybeSingle: async () => {
+          if (failingTable === table) return { data: null, error: { message: 'permission denied' } }
+          const rows = data[table] || []
+          const matched = rows.find((row) => filters.every(([col, val]) => row[col] === val)) || null
+          return { data: matched, error: null }
+        },
+        single: async () => {
+          if (failingTable === table) return { data: null, error: { message: 'permission denied' } }
+          if (currentOp === 'insert') {
+            return { data: { product_id: 501, inventory_id: 601, ...writePayload }, error: null }
+          }
+          if (currentOp === 'update') {
+            return { data: { product_id: 501, inventory_id: 601, quantity: writePayload?.quantity ?? 12, ...writePayload }, error: null }
+          }
+          const rows = data[table] || []
+          return { data: rows[0] || null, error: null }
+        },
+        then(resolve, reject) {
+          if (failingTable === table) {
+            return Promise.resolve({ data: null, error: { message: 'permission denied' } }).then(resolve, reject)
+          }
+          return Promise.resolve({ data: data[table] || [], error: null }).then(resolve, reject)
+        },
+        catch: () => Promise.resolve({ data: null, error: null }),
       }
-      return query
+      return builder
     },
   }
 }
 
-describe('Supabase inventory read adapter', () => {
+describe('Supabase 10-table inventory read & write adapter', () => {
   it('requires an active Owner or Cashier membership before querying', async () => {
     const client = createClient()
 
@@ -60,30 +96,27 @@ describe('Supabase inventory read adapter', () => {
     expect(client.calls).toHaveLength(0)
   })
 
-  it('loads store-scoped records and maps variants, units, prices, stock, and barcodes', async () => {
+  it('loads store-scoped 10-table products + inventory and maps unit, prices, stock, and barcode', async () => {
     const client = createClient({
       data: {
-        product_categories: [{ id: 'category-a', store_id: user.storeId, name: 'Rice', archived_at: null }],
         products: [{
-          id: 'product-a', store_id: user.storeId, category_id: 'category-a',
-          name: 'Rice', description: 'Premium', image_path: 'store-a/product-a/rice.webp',
-          updated_at: '2026-11-10T00:00:00Z', archived_at: null,
+          product_id: 101,
+          store_id: 10,
+          category: 'Rice',
+          sku: 'RICE-1',
+          name: 'Rice',
+          description: 'Premium',
+          unit_code: 'kg',
+          unit_label: 'Kilogram',
+          conversion_factor: 1,
+          purchase_cost: 55.25,
+          selling_price: 70.5,
+          barcode: '4801234567890',
+          is_default: true,
+          image_path: '10/product-a/rice.webp',
+          updated_at: '2026-11-10T00:00:00Z',
         }],
-        product_variants: [{
-          id: 'variant-a', store_id: user.storeId, product_id: 'product-a', base_unit_id: 'unit-kg',
-          sku: 'RICE-1', name: 'Default', reorder_level: 5, archived_at: null,
-        }],
-        units_of_measure: [
-          { id: 'unit-kg', store_id: user.storeId, code: 'kg', name: 'Kilogram', fractional: true },
-          { id: 'unit-sack', store_id: user.storeId, code: 'sack', name: 'Sack', fractional: false },
-        ],
-        product_units: [
-          { id: 'selling-kg', store_id: user.storeId, variant_id: 'variant-a', unit_id: 'unit-kg', factor: 1, selling_price: 70.5, archived_at: null },
-          { id: 'selling-sack', store_id: user.storeId, variant_id: 'variant-a', unit_id: 'unit-sack', factor: 25, selling_price: 1650, archived_at: null },
-        ],
-        product_barcodes: [{ store_id: user.storeId, product_unit_id: 'selling-kg', barcode: '4801234567890' }],
-        product_costs: [{ store_id: user.storeId, variant_id: 'variant-a', purchase_cost: 55.25 }],
-        inventory_balances: [{ store_id: user.storeId, variant_id: 'variant-a', quantity: 18.5, version: 3 }],
+        inventory: [{ inventory_id: 201, product_id: 101, store_id: 10, quantity: 18.5, reorder_level: 5 }],
       },
     })
 
@@ -91,28 +124,22 @@ describe('Supabase inventory read adapter', () => {
     expect(result.categories).toEqual(['Rice'])
     expect(result.products).toHaveLength(1)
     expect(result.products[0]).toMatchObject({
-      id: 'variant-a',
-      catalogProductId: 'product-a',
-      storeId: user.storeId,
+      id: '101',
+      catalogProductId: 101,
+      storeId: '10',
       name: 'Rice',
       category: 'Rice',
       sku: 'RICE-1',
       barcode: '4801234567890',
       costCentavos: 5525,
       stockBase: 18.5,
-      stockVersion: 3,
+      reorderLevel: 5,
       baseUnit: 'Kilogram',
-      imagePath: 'store-a/product-a/rice.webp',
-      units: [
-        { id: 'selling-kg', priceCentavos: 7050, allowFraction: true },
-        { id: 'selling-sack', priceCentavos: 165000, allowFraction: false },
-      ],
+      imagePath: '10/product-a/rice.webp',
+      units: [{ id: '101', label: 'Kilogram', factor: 1, priceCentavos: 7050, allowFraction: true }],
     })
-    expect(client.calls).toHaveLength(8)
-    expect(client.calls.every((call) => call.filters.some(
-      ([column, value]) => column === 'store_id' && value === user.storeId
-    ))).toBe(true)
-    expect(client.calls.find((call) => call.table === 'products').filters).toContainEqual(['archived_at', null])
+    expect(client.calls.map((c) => c.table).sort()).toEqual(['inventory', 'products'])
+    expect(client.calls.every((call) => call.filters.some(([column, value]) => column === 'store_id' && value === 10))).toBe(true)
   })
 
   it('surfaces database errors instead of showing an empty catalog', async () => {
@@ -123,7 +150,7 @@ describe('Supabase inventory read adapter', () => {
     )
   })
 
-  it('does not request Owner-only product costs for a Cashier', async () => {
+  it('does not request Owner-only purchase_cost for a Cashier', async () => {
     const client = createClient()
     const result = await loadSupabaseInventory({
       user: { ...user, storeRole: 'cashier' },
@@ -131,12 +158,12 @@ describe('Supabase inventory read adapter', () => {
     })
 
     expect(result.canReadCost).toBe(false)
-    expect(client.calls.map((call) => call.table)).not.toContain('product_costs')
+    expect(client.calls.find((c) => c.table === 'products').columns).not.toContain('purchase_cost')
   })
 
   it('rejects rows returned from a different store', async () => {
     const client = createClient({
-      data: { product_categories: [{ id: 'other', store_id: 'store-b', name: 'Other' }] },
+      data: { products: [{ product_id: 99, store_id: 999, name: 'Other', category: 'Other', selling_price: 10 }] },
     })
 
     await expect(loadSupabaseInventory({ user, client })).rejects.toThrow(
@@ -144,26 +171,33 @@ describe('Supabase inventory read adapter', () => {
     )
   })
 
-  it('routes product create, update, and archive through store-scoped RPCs', async () => {
-    const client = createClient()
-    const product = { name: 'Rice', sku: 'RICE', selling_price: 10, variant_id: 'variant-a' }
+  it('routes product create, update, and archive directly to products, inventory, and sync', async () => {
+    const client = createClient({
+      data: {
+        products: [{ product_id: 501, store_id: 10, name: 'Rice', selling_price: 10 }],
+        inventory: [{ inventory_id: 601, product_id: 501, store_id: 10, quantity: 5, reorder_level: 1 }],
+      },
+    })
 
-    await createSupabaseProduct({ user, product, client })
-    await updateSupabaseProduct({ user, productId: 'product-a', product, client })
-    await archiveSupabaseProduct({ user, productId: 'product-a', client })
+    await createSupabaseProduct({ user, product: { name: 'Rice', sku: 'RICE', selling_price: 10, initial_quantity: 5 }, client })
+    await updateSupabaseProduct({ user, productId: 501, product: { name: 'Rice Updated', selling_price: 12 }, client })
+    await archiveSupabaseProduct({ user, productId: 501, client })
 
-    expect(client.rpcCalls).toEqual([
-      { name: 'create_product', args: { target_store: user.storeId, payload: product } },
-      { name: 'update_product', args: { target_store: user.storeId, product: 'product-a', payload: product } },
-      { name: 'archive_product', args: { target_store: user.storeId, product: 'product-a' } },
+    expect(client.writes.map((w) => `${w.table}:${w.op}`)).toEqual([
+      'products:insert',
+      'inventory:insert',
+      'sync:insert',
+      'products:update',
+      'inventory:delete',
+      'products:delete',
     ])
   })
 
-  it('requires an explicit update variant before calling the database', async () => {
+  it('requires an explicit productId before updating', async () => {
     const client = createClient()
-    await expect(updateSupabaseProduct({ user, productId: 'product-a', product: {}, client }))
-      .rejects.toThrow('variant_id')
-    expect(client.rpcCalls).toHaveLength(0)
+    await expect(updateSupabaseProduct({ user, product: {}, client }))
+      .rejects.toThrow('product ID is required')
+    expect(client.writes).toHaveLength(0)
   })
 
   it('rejects Cashier inventory writes before any database call', async () => {
@@ -171,46 +205,36 @@ describe('Supabase inventory read adapter', () => {
     const cashier = { ...user, storeRole: 'cashier' }
 
     await expect(createSupabaseProduct({ user: cashier, product: {}, client })).rejects.toThrow('Owner')
-    await expect(updateSupabaseProduct({ user: cashier, productId: 'product-a', product: {}, client })).rejects.toThrow('Owner')
-    await expect(archiveSupabaseProduct({ user: cashier, productId: 'product-a', client })).rejects.toThrow('Owner')
+    await expect(updateSupabaseProduct({ user: cashier, productId: 501, product: {}, client })).rejects.toThrow('Owner')
+    await expect(archiveSupabaseProduct({ user: cashier, productId: 501, client })).rejects.toThrow('Owner')
     await expect(adjustSupabaseStock({
-      user: cashier, deviceId: 'device', operationId: 'operation',
-      variantId: 'variant', quantityDelta: 1, expectedVersion: 0, reason: 'Delivery', client,
+      user: cashier, productId: 501, quantityDelta: 1, client,
     })).rejects.toThrow('Owner')
-    expect(client.rpcCalls).toHaveLength(0)
+    expect(client.writes).toHaveLength(0)
   })
 
-  it('passes stock version and operation identity to atomic stock adjustment RPC', async () => {
-    const client = createClient()
+  it('updates inventory quantity and records sync on stock adjustment', async () => {
+    const client = createClient({
+      data: {
+        inventory: [{ inventory_id: 601, product_id: 501, store_id: 10, quantity: 10, reorder_level: 2 }],
+      },
+    })
 
-    await adjustSupabaseStock({
+    const updated = await adjustSupabaseStock({
       user,
-      deviceId: 'device-a',
-      operationId: 'operation-a',
-      variantId: 'variant-a',
+      productId: 501,
       quantityDelta: 2.5,
-      expectedVersion: 4,
-      reason: 'Supplier delivery',
       client,
     })
 
-    expect(client.rpcCalls[0]).toEqual({
-      name: 'adjust_stock',
-      args: {
-        target_store: user.storeId,
-        device: 'device-a',
-        operation: 'operation-a',
-        payload: {
-          variant_id: 'variant-a',
-          quantity_delta: 2.5,
-          expected_version: 4,
-          reason: 'Supplier delivery',
-        },
-      },
-    })
+    expect(updated.quantity).toBe(12.5)
+    expect(client.writes).toEqual([
+      { table: 'inventory', op: 'update', payload: expect.objectContaining({ quantity: 12.5 }) },
+      { table: 'sync', op: 'insert', payload: expect.objectContaining({ store_id: 10, entity_type: 'inventory', status: 'synced' }) },
+    ])
   })
 
-  it('loads only the active store stock history and surfaces query failures', async () => {
+  it('loads only the active store sync history and surfaces query failures', async () => {
     const calls = []
     let fail = false
     const client = {
@@ -223,7 +247,7 @@ describe('Supabase inventory read adapter', () => {
           then(resolve) {
             return Promise.resolve(fail
               ? { data: null, error: { message: 'read denied' } }
-              : { data: [{ id: 'movement', store_id: user.storeId, variant_id: 'variant-a' }], error: null }
+              : { data: [{ sync_id: 1, store_id: 10, entity_type: 'sale', status: 'synced' }], error: null }
             ).then(resolve)
           },
         }
@@ -231,15 +255,13 @@ describe('Supabase inventory read adapter', () => {
       },
     }
 
-    await expect(loadSupabaseStockMovements({ user, variantId: 'variant-a', client })).resolves.toHaveLength(1)
+    await expect(loadSupabaseStockMovements({ user, client })).resolves.toHaveLength(1)
     expect(calls[0]).toMatchObject({
-      table: 'stock',
-      store_id: user.storeId,
-      variant_id: 'variant-a',
+      table: 'sync',
+      store_id: 10,
       limit: 100,
     })
     fail = true
-    await expect(loadSupabaseStockMovements({ user, variantId: 'variant-a', client })).rejects.toThrow('read denied')
-    expect(calls.some((c) => c.table === 'stock_movements')).toBe(true)
+    await expect(loadSupabaseStockMovements({ user, client })).rejects.toThrow('read denied')
   })
 })

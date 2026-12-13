@@ -1,6 +1,6 @@
 import { db, getScopedRecord, putStoreCatalogRecord } from '../database/localDb'
 import { requireOwner } from '../database/cachePermissions'
-import { isUuid } from '../database/deviceIdentity'
+import { isEntityId } from '../database/deviceIdentity'
 import { createSecureUuid, getLocalScope, scopedFields } from '../database/localScope'
 import { uploadProductImageToStorage } from '../utils/productImage'
 import {
@@ -9,7 +9,7 @@ import {
   createSupabaseProduct,
   updateSupabaseProduct,
 } from './supabaseInventory'
-import { ensureRegisteredStoreDevice, isHostedSyncEnabled } from './sync'
+import { isHostedSyncEnabled } from './sync'
 import { supabase } from './supabase'
 
 export const UNIT_CODE_MAP = {
@@ -118,8 +118,8 @@ export async function enqueueInventoryOperation({
       ...scopedFields(scope),
       action,
       localProductId,
-      catalogProductId: isUuid(catalogProductId) ? catalogProductId : null,
-      serverVariantId: isUuid(serverVariantId) ? serverVariantId : null,
+      catalogProductId: isEntityId(catalogProductId) ? catalogProductId : null,
+      serverVariantId: isEntityId(serverVariantId) ? serverVariantId : null,
       payload,
       status: 'PENDING_SYNC',
       attempts: 0,
@@ -180,7 +180,7 @@ async function migrateLocalProductIdentity({ scope, oldId, newVariantId, catalog
 }
 
 export async function flushPendingInventoryOps({ user, client = supabase, allowHosted } = {}) {
-  if (!user?.storeId || user.storeRole !== 'owner' || !isHostedSyncEnabled({ allowHosted }) || !isOnline() || !client?.rpc) {
+  if (!user?.storeId || user.storeRole !== 'owner' || !isHostedSyncEnabled({ allowHosted }) || !isOnline() || !client?.from) {
     return { synced: 0 }
   }
   const scope = getLocalScope(user)
@@ -189,69 +189,59 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
 
   if (!pending.length) return { synced: 0 }
 
-  let unitRows = null
-  const loadUnits = async () => {
-    if (unitRows) return unitRows
-    const { data, error } = await client
-      .from('units_of_measure')
-      .select('id, code, name')
-      .eq('store_id', scope.storeId)
-    if (error) throw new Error(`Could not verify store units: ${error.message}`)
-    unitRows = data || []
-    return unitRows
-  }
-
   let synced = 0
   for (const op of pending) {
     try {
       if (op.action === 'create') {
-        const units = await loadUnits()
-        const targetCode = resolveTargetUnitCode(op.payload?.baseUnit)
-        const matchedUnit = units.find((u) => u.code === targetCode) || units[0]
-        if (!matchedUnit) throw new Error('Store units of measure are not initialized.')
-
+        const unitCode = resolveTargetUnitCode(op.payload?.baseUnit)
+        const unitLabel = op.payload?.baseUnit || 'Piece'
         const created = await createSupabaseProduct({
           user,
           client,
           product: {
             ...op.payload?.rpcPayload,
+            unit_code: op.payload?.rpcPayload?.unit_code || unitCode,
+            unit_label: op.payload?.rpcPayload?.unit_label || unitLabel,
             operation_id: op.operationId,
-            base_unit_id: matchedUnit.id,
           },
         })
-        const serverVariantId = created?.variant_id
-        const catalogProductId = created?.product_id
-        const serverBaseUnitId = created?.product_unit_id
+        const catalogProductId = created?.product_id ?? null
+        const serverVariantId = created?.variant_id ?? catalogProductId
+        const serverBaseUnitId = created?.product_unit_id ?? (catalogProductId != null ? String(catalogProductId) : null)
         let uploadedImagePath = op.payload?.rpcPayload?.image_path || null
 
-        if (op.payload?.imageDataUrl && op.payload.imageDataUrl.startsWith('data:image/') && isUuid(catalogProductId)) {
-          const storagePath = await uploadProductImageToStorage({
-            client,
-            storeId: scope.storeId,
-            productId: catalogProductId,
-            dataUrl: op.payload.imageDataUrl,
-          })
-          if (storagePath) {
-            uploadedImagePath = storagePath
-            await updateSupabaseProduct({
-              user,
+        if (op.payload?.imageDataUrl && op.payload.imageDataUrl.startsWith('data:image/') && isEntityId(catalogProductId)) {
+          try {
+            const storagePath = await uploadProductImageToStorage({
               client,
+              storeId: scope.storeId,
               productId: catalogProductId,
-              product: {
-                ...op.payload?.rpcPayload,
-                variant_id: serverVariantId,
-                base_unit_id: matchedUnit.id,
-                image_path: uploadedImagePath,
-              },
-            }).catch(() => {})
+              dataUrl: op.payload.imageDataUrl,
+            })
+            if (storagePath) {
+              uploadedImagePath = storagePath
+              await updateSupabaseProduct({
+                user,
+                client,
+                productId: catalogProductId,
+                product: {
+                  ...op.payload?.rpcPayload,
+                  unit_code: unitCode,
+                  unit_label: unitLabel,
+                  image_path: uploadedImagePath,
+                },
+              }).catch(() => {})
+            }
+          } catch {
+            /* ignore image bucket errors offline/missing */
           }
         }
 
-        if (isUuid(serverVariantId) && isUuid(catalogProductId)) {
+        if (isEntityId(catalogProductId)) {
           await migrateLocalProductIdentity({
             scope,
             oldId: op.localProductId,
-            newVariantId: serverVariantId,
+            newVariantId: String(serverVariantId),
             catalogProductId,
             serverBaseUnitId,
             imagePath: uploadedImagePath,
@@ -266,44 +256,34 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
         synced += 1
       } else if (op.action === 'update') {
         const cached = await db.storeProducts.get([scope.storeId, op.localProductId])
-        const catalogProductId = op.catalogProductId || cached?.catalogProductId
-        const serverVariantId = op.serverVariantId || cached?.serverVariantId || (isUuid(op.localProductId) ? op.localProductId : null)
-        if (!isUuid(catalogProductId) || !isUuid(serverVariantId)) {
+        const targetProductId = op.catalogProductId || cached?.catalogProductId || op.serverVariantId || cached?.serverVariantId || (isEntityId(op.localProductId) ? op.localProductId : null)
+        if (!isEntityId(targetProductId)) {
           throw new Error('Missing server product identity for queued update.')
         }
 
         let uploadedImagePath = op.payload?.rpcPayload?.image_path ?? cached?.imagePath ?? null
         if (op.payload?.imageDataUrl && op.payload.imageDataUrl.startsWith('data:image/')) {
-          const storagePath = await uploadProductImageToStorage({
-            client,
-            storeId: scope.storeId,
-            productId: catalogProductId,
-            dataUrl: op.payload.imageDataUrl,
-          })
-          if (storagePath) uploadedImagePath = storagePath
-        }
-
-        const { data: variantRow } = await client
-          .from('product_variants')
-          .select('base_unit_id')
-          .eq('store_id', scope.storeId)
-          .eq('id', serverVariantId)
-          .single()
-        let baseUnitId = variantRow?.base_unit_id
-        if (!baseUnitId) {
-          const units = await loadUnits()
-          const targetCode = resolveTargetUnitCode(op.payload?.baseUnit)
-          baseUnitId = (units.find((u) => u.code === targetCode) || units[0])?.id
+          try {
+            const storagePath = await uploadProductImageToStorage({
+              client,
+              storeId: scope.storeId,
+              productId: targetProductId,
+              dataUrl: op.payload.imageDataUrl,
+            })
+            if (storagePath) uploadedImagePath = storagePath
+          } catch {
+            /* ignore missing bucket */
+          }
         }
 
         await updateSupabaseProduct({
           user,
           client,
-          productId: catalogProductId,
+          productId: targetProductId,
           product: {
             ...op.payload?.rpcPayload,
-            variant_id: serverVariantId,
-            base_unit_id: baseUnitId,
+            unit_code: op.payload?.rpcPayload?.unit_code || resolveTargetUnitCode(op.payload?.baseUnit),
+            unit_label: op.payload?.rpcPayload?.unit_label || op.payload?.baseUnit || cached?.baseUnit || 'Piece',
             image_path: uploadedImagePath,
             operation_id: op.operationId,
           },
@@ -312,8 +292,8 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
         synced += 1
       } else if (op.action === 'delete') {
         const cached = await db.storeProducts.get([scope.storeId, op.localProductId])
-        const catalogProductId = op.catalogProductId || cached?.catalogProductId
-        if (isUuid(catalogProductId)) {
+        const catalogProductId = op.catalogProductId || cached?.catalogProductId || (isEntityId(op.localProductId) ? op.localProductId : null)
+        if (isEntityId(catalogProductId)) {
           try {
             await archiveSupabaseProduct({ user, client, productId: catalogProductId })
           } catch (err) {
@@ -326,36 +306,21 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
         synced += 1
       } else if (op.action === 'stock_in') {
         const cached = await db.storeProducts.get([scope.storeId, op.localProductId])
-        const serverVariantId = op.serverVariantId || cached?.serverVariantId || (isUuid(op.localProductId) ? op.localProductId : null)
-        if (!isUuid(serverVariantId)) {
-          throw new Error('Missing server variant identity for queued stock adjustment.')
+        const targetProductId = op.catalogProductId || cached?.catalogProductId || op.serverVariantId || cached?.serverVariantId || (isEntityId(op.localProductId) ? op.localProductId : null)
+        if (!isEntityId(targetProductId)) {
+          throw new Error('Missing server product identity for queued stock adjustment.')
         }
-        const device = await ensureRegisteredStoreDevice({ user, client, allowHosted: true })
-        const { data: balRow } = await client
-          .from('inventory_balances')
-          .select('version')
-          .eq('store_id', scope.storeId)
-          .eq('variant_id', serverVariantId)
-          .single()
-        const expectedVersion = Number.isSafeInteger(balRow?.version) ? balRow.version : (cached?.stockVersion ?? 0)
         const adjusted = await adjustSupabaseStock({
           user,
           client,
-          deviceId: device.deviceId,
-          operationId: op.operationId,
-          variantId: serverVariantId,
+          productId: targetProductId,
           quantityDelta: op.payload?.quantityDelta,
-          expectedVersion,
-          reason: op.payload?.reason || 'Stock in delivery',
         })
-        if (cached && Number.isSafeInteger(adjusted?.version)) {
-          const nextStock = adjusted?.quantity !== undefined && adjusted?.quantity !== null
-            ? Math.round(Number(adjusted.quantity) * 1000) / 1000
-            : cached.stockBase
+        if (cached && adjusted?.quantity !== undefined && adjusted?.quantity !== null) {
+          const nextStock = Math.round(Number(adjusted.quantity) * 1000) / 1000
           await putStoreCatalogRecord({
             ...cached,
             stockBase: nextStock,
-            stockVersion: adjusted.version,
             authoritativeStockBase: nextStock,
             authoritativeUpdatedAt: new Date().toISOString(),
             pendingDeductionMilli: 0,

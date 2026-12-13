@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   formatPhMobileDisplay,
+  fromDbPhMobile,
   generateRandomPin,
   isValidPhMobile,
   isValidPin,
   normalizePhMobile,
+  toDbPhMobile,
 } from './phMobile'
+import { getLocalScope } from '../database/localScope'
 
 describe('Philippine mobile number & PIN helpers', () => {
   it.each([
@@ -45,5 +48,19 @@ describe('Philippine mobile number & PIN helpers', () => {
     expect(isValidPin('12ab56')).toBe(false)
     const pin = generateRandomPin()
     expect(pin).toMatch(/^\d{6}$/)
+  })
+
+  it('converts between E.164 +639XXXXXXXXX and 12-digit BIGINT 639XXXXXXXXX and normalizes BIGINT scope IDs', () => {
+    expect(toDbPhMobile('+639171234567')).toBe(639171234567)
+    expect(toDbPhMobile('09171234567')).toBe(639171234567)
+    expect(fromDbPhMobile(639171234567)).toBe('+639171234567')
+    expect(fromDbPhMobile('639171234567')).toBe('+639171234567')
+    expect(toDbPhMobile('invalid')).toBeNull()
+    expect(fromDbPhMobile(null)).toBeNull()
+
+    const scope = getLocalScope({ id: 42, storeId: 10, storeRole: 'owner' })
+    expect(scope.userId).toBe('42')
+    expect(scope.storeId).toBe('10')
+    expect(scope.scopeKey).toBe('10:42')
   })
 })

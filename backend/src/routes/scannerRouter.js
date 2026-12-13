@@ -4,6 +4,7 @@ import { rateLimit } from 'express-rate-limit'
 import { storeIdSourceFromPaths } from '../storeAuthorization.js'
 import { clearSupabaseRequestContext, getSupabaseRequestContext } from '../supabaseRequestContext.js'
 import { createTtlCache } from '../utils/ttlCache.js'
+import { dbId } from '../supabase10TableService.js'
 
 const MAX_RECENT_SCANS_PER_STORE = 50
 const MAX_SCAN_CODE_LENGTH = 128
@@ -14,30 +15,22 @@ function normalizeBarcodeLoose(value) {
   return stripped || trimmed
 }
 
-function mapVariantRow(variant, baseBarcode = '') {
-  if (!variant) return null
-  const product = Array.isArray(variant.products) ? variant.products[0] : variant.products
-  if (!product || product.archived_at) return null
-  const units = Array.isArray(variant.product_units)
-    ? variant.product_units.filter((u) => !u.archived_at)
-    : []
-  const baseUnit = units.find((u) => u.unit_id === variant.base_unit_id) || units[0] || null
-  const barcode = baseBarcode || baseUnit?.product_barcodes?.[0]?.barcode || ''
-  const balance = Array.isArray(variant.inventory_balances)
-    ? variant.inventory_balances[0]
-    : variant.inventory_balances
-  const sellingPrice = Number(baseUnit?.selling_price || 0)
+function mapProductRow(product, inventoryRow = null) {
+  if (!product) return null
+  const inv = inventoryRow || (Array.isArray(product.inventory) ? product.inventory[0] : product.inventory) || null
+  const sellingPrice = Number(product.selling_price || 0)
+  const idStr = String(product.product_id)
 
   return {
-    id: variant.id,
-    variantId: variant.id,
-    catalogProductId: product.id || variant.product_id,
-    name: variant.name && variant.name !== 'Default' ? `${product.name} - ${variant.name}` : product.name,
-    sku: variant.sku || '',
-    barcode,
+    id: idStr,
+    productId: product.product_id,
+    catalogProductId: product.product_id,
+    name: product.name,
+    sku: product.sku || '',
+    barcode: product.barcode || '',
     priceCentavos: Number.isFinite(sellingPrice) ? Math.round(sellingPrice * 100) : 0,
-    stockBase: Number(balance?.quantity || 0),
-    baseUnit: 'pc',
+    stockBase: Number(inv?.quantity || 0),
+    baseUnit: product.unit_label || product.unit_code || 'pc',
   }
 }
 
@@ -78,73 +71,51 @@ export function createScannerRouter({
   async function lookupStoreProductByCode(client, storeId, code) {
     const trimmed = String(code || '').trim()
     if (!trimmed) return null
+    const sid = dbId(storeId)
+    const selectCols = 'product_id,store_id,sku,name,unit_code,unit_label,selling_price,barcode'
 
-    const selectVariant =
-      'id,store_id,product_id,base_unit_id,sku,name,archived_at,products!inner(id,name,archived_at),inventory_balances(quantity),product_units(id,unit_id,factor,selling_price,archived_at,product_barcodes(barcode))'
-
-    const { data: barcodeMatches, error: barcodeErr } = await client
-      .from('product_barcodes')
-      .select('barcode,product_unit_id,product_units!inner(variant_id,archived_at)')
-      .eq('store_id', storeId)
+    const { data: exactMatches, error: exactErr } = await client
+      .from('products')
+      .select(selectCols)
+      .eq('store_id', sid)
       .eq('barcode', trimmed)
       .limit(1)
 
-    if (!barcodeErr && Array.isArray(barcodeMatches) && barcodeMatches.length > 0) {
-      const match = barcodeMatches[0]
-      const unitInfo = Array.isArray(match.product_units) ? match.product_units[0] : match.product_units
-      if (unitInfo?.variant_id && !unitInfo.archived_at) {
-        const { data: variantRows } = await client
-          .from('product_variants')
-          .select(selectVariant)
-          .eq('store_id', storeId)
-          .eq('id', unitInfo.variant_id)
-          .is('archived_at', null)
-          .limit(1)
-        const mapped = mapVariantRow(variantRows?.[0], match.barcode)
-        if (mapped) return mapped
+    let matched = !exactErr && Array.isArray(exactMatches) && exactMatches.length > 0 ? exactMatches[0] : null
+    if (!matched) {
+      const { data: skuMatches, error: skuErr } = await client
+        .from('products')
+        .select(selectCols)
+        .eq('store_id', sid)
+        .ilike('sku', trimmed)
+        .limit(1)
+      if (!skuErr && Array.isArray(skuMatches) && skuMatches.length > 0) {
+        matched = skuMatches[0]
       }
     }
 
-    const { data: skuMatches, error: skuErr } = await client
-      .from('product_variants')
-      .select(selectVariant)
-      .eq('store_id', storeId)
-      .ilike('sku', trimmed)
-      .is('archived_at', null)
-      .limit(1)
-
-    if (!skuErr && Array.isArray(skuMatches) && skuMatches.length > 0) {
-      const mapped = mapVariantRow(skuMatches[0])
-      if (mapped) return mapped
-    }
-
-    const loose = normalizeBarcodeLoose(trimmed)
-    if (loose.length >= 6 && loose !== trimmed.toLowerCase()) {
-      const { data: looseMatches } = await client
-        .from('product_barcodes')
-        .select('barcode,product_unit_id,product_units!inner(variant_id,archived_at)')
-        .eq('store_id', storeId)
-        .ilike('barcode', `%${loose}`)
-        .limit(5)
-
-      const candidate = (looseMatches || []).find(
-        (row) => normalizeBarcodeLoose(row.barcode) === loose && !row.product_units?.archived_at,
-      )
-      const variantId = candidate?.product_units?.variant_id
-      if (variantId) {
-        const { data: variantRows } = await client
-          .from('product_variants')
-          .select(selectVariant)
-          .eq('store_id', storeId)
-          .eq('id', variantId)
-          .is('archived_at', null)
-          .limit(1)
-        const mapped = mapVariantRow(variantRows?.[0], candidate.barcode)
-        if (mapped) return mapped
+    if (!matched) {
+      const loose = normalizeBarcodeLoose(trimmed)
+      if (loose.length >= 6 && loose !== trimmed.toLowerCase()) {
+        const { data: looseMatches } = await client
+          .from('products')
+          .select(selectCols)
+          .eq('store_id', sid)
+          .ilike('barcode', `%${loose}`)
+          .limit(5)
+        matched = (looseMatches || []).find((row) => normalizeBarcodeLoose(row.barcode) === loose) || null
       }
     }
 
-    return null
+    if (!matched) return null
+    const invRes = await client
+      .from('inventory')
+      .select('product_id,quantity')
+      .eq('store_id', sid)
+      .eq('product_id', matched.product_id)
+      .maybeSingle()
+
+    return mapProductRow(matched, invRes?.data || null)
   }
 
   router.use(
@@ -189,21 +160,30 @@ export function createScannerRouter({
           return res.json(cached)
         }
         const client = await clientFactory({ accessToken: getSupabaseRequestContext(req).accessToken })
-        const { data, error } = await client
-          .from('product_variants')
-          .select(
-            'id,store_id,product_id,base_unit_id,sku,name,archived_at,products!inner(id,name,archived_at),inventory_balances(quantity),product_units(id,unit_id,factor,selling_price,archived_at,product_barcodes(barcode))',
-          )
-          .eq('store_id', storeId)
-          .is('archived_at', null)
-          .is('products.archived_at', null)
-          .order('id')
-          .limit(500)
+        const sid = dbId(storeId)
+        const [prodRes, invRes] = await Promise.all([
+          client
+            .from('products')
+            .select('product_id,store_id,sku,name,unit_code,unit_label,selling_price,barcode')
+            .eq('store_id', sid)
+            .order('product_id')
+            .limit(500),
+          client
+            .from('inventory')
+            .select('product_id,store_id,quantity')
+            .eq('store_id', sid),
+        ])
 
-        if (error || !Array.isArray(data) || data.some((row) => row.store_id !== storeId)) {
+        if (
+          prodRes.error
+          || invRes.error
+          || !Array.isArray(prodRes.data)
+          || prodRes.data.some((row) => String(row.store_id) !== String(storeId))
+        ) {
           return res.status(503).json({ message: 'Store scanner catalog is unavailable.' })
         }
-        const products = data.map((row) => mapVariantRow(row)).filter(Boolean)
+        const invMap = new Map((invRes.data || []).map((row) => [String(row.product_id), row]))
+        const products = prodRes.data.map((row) => mapProductRow(row, invMap.get(String(row.product_id)))).filter(Boolean)
         const payload = {
           ok: true,
           products,

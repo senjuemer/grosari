@@ -1,8 +1,13 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
+import { SignJWT } from 'jose'
 import { rateLimit } from 'express-rate-limit'
-import { isValidPin, normalizePhMobile } from '../utils/phMobile.js'
+import { fromDbPhMobile, isValidPin, normalizePhMobile, toDbPhMobile } from '../utils/phMobile.js'
+import { createSupabaseBackendClient, isValidServiceRoleKey } from '../supabaseClient.js'
+import { hashPinHex, sanitizeStoreRow, sanitizeUserRow, verifyPinHex } from '../supabase10TableService.js'
+import { createMysql10TableClient } from '../mysql10TableService.js'
+import { wrapSupabaseClientWithMysqlFallback } from '../supabaseProduction.js'
 
 const OTP_TTL_MS = 5 * 60_000
 const OTP_RESEND_COOLDOWN_MS = 60_000
@@ -97,12 +102,68 @@ async function sendViaTwilio({ mobileNumber, otp, config }) {
   return { provider: 'twilio' }
 }
 
+async function signSessionToken({ user, runtimeConfig, signingSecret }) {
+  if (!signingSecret) return null
+  const secretKey = new TextEncoder().encode(signingSecret)
+  const builder = new SignJWT({
+    role: 'authenticated',
+    storeId: user.store_id != null ? String(user.store_id) : undefined,
+    storeRole: user.role,
+    mobileNumber: fromDbPhMobile(user.mobile_number),
+  })
+    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setSubject(String(user.user_id))
+    .setIssuedAt()
+    .setExpirationTime('12h')
+  if (runtimeConfig?.supabase?.issuer) builder.setIssuer(runtimeConfig.supabase.issuer)
+  if (runtimeConfig?.supabase?.audience) builder.setAudience(runtimeConfig.supabase.audience)
+  return builder.sign(secretKey)
+}
+
+function resolveSupabaseClient(runtimeConfig, injectedClient) {
+  if (injectedClient) return injectedClient
+  if (runtimeConfig?.backendMode !== 'supabase') return null
+  const url = runtimeConfig?.supabase?.url
+  const serviceRoleKey = runtimeConfig?.supabase?.serviceRoleKey || runtimeConfig?.supabaseServiceRoleKey || ''
+  const publishableKey = runtimeConfig?.supabasePublishableKey || ''
+  if (!url || url.endsWith('.invalid')) return null
+  if (!isValidServiceRoleKey(serviceRoleKey) && !publishableKey) return null
+  try {
+    return createSupabaseBackendClient({
+      supabaseUrl: url,
+      serviceRoleKey,
+      publishableKey,
+    })
+  } catch {
+    return null
+  }
+}
+
+function resolveAuthDbClient(runtimeConfig, { supabaseClient = null, mysqlPool = null, dbClient = null } = {}) {
+  if (dbClient) return dbClient
+  const mysqlClient = mysqlPool
+    ? createMysql10TableClient({ pool: mysqlPool, defaultSyncStatus: 'pending' })
+    : null
+  if (runtimeConfig?.backendMode === 'mysql') {
+    return mysqlClient
+  }
+  const supaClient = resolveSupabaseClient(runtimeConfig, supabaseClient)
+  if (supaClient && mysqlClient) {
+    return wrapSupabaseClientWithMysqlFallback({ supabaseClient: supaClient, mysqlClient })
+  }
+  return supaClient || mysqlClient
+}
+
 /**
  * OTP verification and 5-attempt / 3-minute PIN lockout enforcement for PH mobile auth.
- * Local PIN verifiers remain in the device's Dexie store and are never accepted from or returned to the API.
+ * Connects to `users` and `store` tables in Supabase or MySQL 10-table mode.
  */
-export function createOtpAuthRouter(runtimeConfig = {}, { clock = () => Date.now(), smsSender } = {}) {
+export function createOtpAuthRouter(
+  runtimeConfig = {},
+  { clock = () => Date.now(), smsSender, supabaseClient = null, mysqlPool = null, dbClient: dbClientOverride = null } = {},
+) {
   const router = Router()
+  const dbClient = resolveAuthDbClient(runtimeConfig, { supabaseClient, mysqlPool, dbClient: dbClientOverride })
   const nodeEnv = runtimeConfig.nodeEnv || process.env.NODE_ENV || 'development'
   const backendMode = runtimeConfig.backendMode || ''
   const otpCfg = runtimeConfig.otp || {}
@@ -505,6 +566,66 @@ export function createOtpAuthRouter(runtimeConfig = {}, { clock = () => Date.now
         })
       }
 
+      if (dbClient) {
+        const dbMobile = toDbPhMobile(mobileNumber)
+        const { data: userRow, error: userErr } = await dbClient
+          .from('users')
+          .select('user_id,store_id,mobile_number,first_name,last_name,profile_picture,role,status,pin_hash_hex,created_at,updated_at')
+          .eq('mobile_number', dbMobile)
+          .maybeSingle()
+
+        if (userErr) {
+          return res.status(503).json({ verified: false, message: 'Authentication service temporarily unavailable.' })
+        }
+        if (!userRow) {
+          return res.status(404).json({
+            verified: false,
+            message: 'No PIN credential found for this mobile number.',
+          })
+        }
+        if (userRow.status !== 'active') {
+          return res.status(403).json({
+            verified: false,
+            message: 'This account is disabled. Contact the Store Owner.',
+          })
+        }
+
+        const matchedDb = verifyPinHex(pin, userRow.pin_hash_hex, userRow.user_id)
+        if (!matchedDb) {
+          const failure = recordFailedPinAttempt({ key, state, mobileNumber, now })
+          return res.status(failure.status).json(failure.body)
+        }
+
+        let storeRow = null
+        if (userRow.store_id != null) {
+          const storeRes = await dbClient
+            .from('store')
+            .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,gcash_account_name,gcash_qr_path,timezone,currency,created_at,updated_at')
+            .eq('store_id', userRow.store_id)
+            .maybeSingle()
+          if (!storeRes.error && storeRes.data) {
+            storeRow = sanitizeStoreRow(storeRes.data)
+          }
+        }
+
+        const clearedState = {
+          ...state,
+          mobileNumber,
+          failedAttempts: 0,
+          lockedUntil: 0,
+          updatedAt: now,
+        }
+        pinLockouts.set(key, clearedState)
+        const token = await signSessionToken({ user: userRow, runtimeConfig, signingSecret })
+        return res.json({
+          verified: true,
+          mobileNumber,
+          token,
+          user: sanitizeUserRow(userRow),
+          store: storeRow,
+        })
+      }
+
       // Never accept pinHash from req.body; only verify against a server-stored hash if present.
       const targetHash = state.pinHash
       if (!targetHash) {
@@ -529,6 +650,153 @@ export function createOtpAuthRouter(runtimeConfig = {}, { clock = () => Date.now
       }
       pinLockouts.set(key, clearedState)
       return res.json({ verified: true, mobileNumber })
+    } catch (error) {
+      return next(error)
+    }
+  })
+
+  router.post('/auth/mobile/signup', limiter, async (req, res, next) => {
+    try {
+      if (!dbClient) {
+        return res.status(503).json({ message: 'Supabase registration is not configured on this server.' })
+      }
+      const mobileNumber = normalizePhMobile(req.body?.mobileNumber ?? req.body?.phone)
+      const storeName = String(req.body?.storeName || '').trim().slice(0, 160)
+      const firstName = String(req.body?.firstName || '').trim().slice(0, 60)
+      const lastName = String(req.body?.lastName || '').trim().slice(0, 60)
+      const pin = String(req.body?.pin || '').trim()
+      const verificationToken = String(req.body?.verificationToken || '').trim()
+
+      if (!mobileNumber) return res.status(400).json({ message: 'Enter a valid Philippine mobile number (+639XXXXXXXXX).' })
+      if (!storeName || !firstName || !lastName) return res.status(400).json({ message: 'Store name, first name, and last name are required.' })
+      if (!isValidPin(pin)) return res.status(400).json({ message: 'PIN must be exactly 6 numeric digits.' })
+      if (!signingSecret) return res.status(503).json({ message: 'OTP verification is not configured on this server.' })
+
+      const tokenPayload = verifySignedVerificationToken(verificationToken, signingSecret, clock())
+      if (!tokenPayload || tokenPayload.sub !== mobileNumber || tokenPayload.purpose !== 'signup') {
+        return res.status(401).json({ message: 'Mobile verification is missing, expired, or for a different purpose.' })
+      }
+
+      const dbMobile = toDbPhMobile(mobileNumber)
+      const existing = await dbClient.from('users').select('user_id').eq('mobile_number', dbMobile).maybeSingle()
+      if (existing.error) return res.status(503).json({ message: 'Registration service temporarily unavailable.' })
+      if (existing.data) return res.status(409).json({ message: 'An account with this mobile number already exists.' })
+
+      const nowIso = new Date(clock()).toISOString()
+      const userInsert = await dbClient
+        .from('users')
+        .insert({
+          store_id: null,
+          mobile_number: dbMobile,
+          first_name: firstName,
+          last_name: lastName,
+          role: 'owner',
+          status: 'active',
+          pin_hash_hex: '0'.repeat(64),
+          created_at: nowIso,
+          updated_at: nowIso,
+        })
+        .select('*')
+        .single()
+
+      if (userInsert.error || !userInsert.data) {
+        return res.status(503).json({ message: 'Could not create owner user account.' })
+      }
+
+      const createdUser = userInsert.data
+      const ownerName = `${firstName} ${lastName}`.trim().slice(0, 160)
+      const storeInsert = await dbClient
+        .from('store')
+        .insert({
+          user_id: createdUser.user_id,
+          store_name: storeName,
+          owner_name: ownerName,
+          business_type: String(req.body?.businessType || 'Sari-Sari Store').trim().slice(0, 30),
+          address: String(req.body?.address || '').trim().slice(0, 500),
+          contact_number: dbMobile,
+          receipt_message: 'Maraming salamat po!',
+          timezone: 'Asia/Manila',
+          currency: 'PHP',
+          created_at: nowIso,
+          updated_at: nowIso,
+        })
+        .select('*')
+        .single()
+
+      if (storeInsert.error || !storeInsert.data) {
+        await dbClient.from('users').delete().eq('user_id', createdUser.user_id).catch(() => {})
+        return res.status(503).json({ message: 'Could not create store record.' })
+      }
+
+      const createdStore = storeInsert.data
+      const pinHashHex = hashPinHex(pin, createdUser.user_id)
+      const userUpdate = await dbClient
+        .from('users')
+        .update({
+          store_id: createdStore.store_id,
+          pin_hash_hex: pinHashHex,
+          updated_at: nowIso,
+        })
+        .eq('user_id', createdUser.user_id)
+        .select('*')
+        .single()
+
+      const finalUser = userUpdate.data || { ...createdUser, store_id: createdStore.store_id }
+      if (dbClient?.isMysql10Table || dbClient?.defaultSyncStatus === 'pending') {
+        await dbClient.from('sync').insert({
+          store_id: createdStore.store_id,
+          pos_id: null,
+          entity_type: 'user',
+          status: 'pending',
+          created_at: nowIso,
+          synced_at: null,
+        }).catch(() => {})
+      }
+      const token = await signSessionToken({ user: finalUser, runtimeConfig, signingSecret })
+      return res.status(201).json({
+        user: sanitizeUserRow(finalUser),
+        store: sanitizeStoreRow(createdStore),
+        token,
+      })
+    } catch (error) {
+      return next(error)
+    }
+  })
+
+  router.post('/auth/mobile/reset-pin', limiter, async (req, res, next) => {
+    try {
+      if (!dbClient) {
+        return res.status(503).json({ message: 'Supabase PIN recovery is not configured on this server.' })
+      }
+      const mobileNumber = normalizePhMobile(req.body?.mobileNumber ?? req.body?.phone)
+      const newPin = String(req.body?.newPin || '').trim()
+      const verificationToken = String(req.body?.verificationToken || '').trim()
+      if (!mobileNumber) return res.status(400).json({ message: 'Enter a valid Philippine mobile number (+639XXXXXXXXX).' })
+      if (!isValidPin(newPin)) return res.status(400).json({ message: 'PIN must be exactly 6 numeric digits.' })
+      if (!signingSecret) return res.status(503).json({ message: 'OTP verification is not configured on this server.' })
+
+      const tokenPayload = verifySignedVerificationToken(verificationToken, signingSecret, clock())
+      if (!tokenPayload || tokenPayload.sub !== mobileNumber || tokenPayload.purpose !== 'reset_pin') {
+        return res.status(401).json({ message: 'Mobile verification is missing, expired, or for a different purpose.' })
+      }
+
+      const dbMobile = toDbPhMobile(mobileNumber)
+      const existing = await dbClient.from('users').select('user_id,status').eq('mobile_number', dbMobile).maybeSingle()
+      if (existing.error) return res.status(503).json({ message: 'PIN reset service temporarily unavailable.' })
+      if (!existing.data) return res.status(404).json({ message: 'No account found for this mobile number.' })
+
+      const now = clock()
+      const pinHashHex = hashPinHex(newPin, existing.data.user_id)
+      const updated = await dbClient
+        .from('users')
+        .update({ pin_hash_hex: pinHashHex, updated_at: new Date(now).toISOString() })
+        .eq('user_id', existing.data.user_id)
+      if (updated.error) return res.status(503).json({ message: 'Could not update PIN.' })
+
+      const { key } = getPinLockoutRecord(mobileNumber, req.body?.deviceId, now)
+      pinLockouts.set(key, { mobileNumber, failedAttempts: 0, lockedUntil: 0, updatedAt: now, pinHash: null })
+
+      return res.json({ reset: true, mobileNumber })
     } catch (error) {
       return next(error)
     }

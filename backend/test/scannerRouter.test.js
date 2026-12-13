@@ -50,34 +50,26 @@ function clientFactory({ accessToken }) {
       fetch: async (input) => {
         const url = new URL(input)
         queryCalls.push(url)
-        if (url.pathname.endsWith('/product_barcodes')) {
+        if (url.pathname.endsWith('/products')) {
           const barcode = url.searchParams.get('barcode')
           if (barcode === 'eq.480001') {
             return Response.json([
               {
+                product_id: 21,
+                store_id: storeA,
+                sku: 'COF-1',
+                name: 'Kopiko Blanca',
+                unit_code: 'pc',
+                unit_label: 'Piece',
+                selling_price: 15,
                 barcode: '480001',
-                product_unit_id: id(30),
-                product_units: { variant_id: id(20), archived_at: null },
               },
             ])
           }
           return Response.json([])
         }
-        if (url.pathname.endsWith('/product_variants')) {
-          return Response.json([
-            {
-              id: id(20),
-              store_id: storeA,
-              product_id: id(21),
-              base_unit_id: id(22),
-              sku: 'COF-1',
-              name: 'Default',
-              archived_at: null,
-              products: { id: id(21), name: 'Kopiko Blanca', archived_at: null },
-              inventory_balances: [{ quantity: 15 }],
-              product_units: [{ id: id(30), unit_id: id(22), factor: 1, selling_price: 15, archived_at: null }],
-            },
-          ])
+        if (url.pathname.endsWith('/inventory')) {
+          return Response.json([{ inventory_id: 31, product_id: 21, store_id: storeA, quantity: 15, reorder_level: 2 }])
         }
         return Response.json([])
       },
@@ -134,8 +126,8 @@ test('posts store-scoped scan, stamps server timestamp, queries indexed store ba
   assert.notEqual(payload.event.createdAt, clientSuppliedOldTime)
   assert.equal(payload.matchedProduct?.name, 'Kopiko Blanca')
 
-  // Verify indexed store-scoped query filters
-  const barcodeQuery = queryCalls.find((u) => u.pathname.endsWith('/product_barcodes'))
+  // Verify indexed store-scoped query filters on `products`
+  const barcodeQuery = queryCalls.find((u) => u.pathname.endsWith('/products') && u.searchParams.get('barcode'))
   assert.equal(barcodeQuery.searchParams.get('store_id'), `eq.${storeA}`)
   assert.equal(barcodeQuery.searchParams.get('barcode'), 'eq.480001')
 

@@ -4,7 +4,6 @@ import { db, putStoreCatalogRecord } from '../database/localDb'
 import { enqueueInventoryOperation, flushPendingInventoryOps, pendingInventoryOpCount } from './inventoryOutbox'
 
 const ownerUser = { id: 'owner-inv-1', storeId: '11111111-1111-4111-8111-111111111111', storeRole: 'owner', role: 'admin' }
-const unitId = '22222222-2222-4222-8222-222222222222'
 const prodId = '33333333-3333-4333-8333-333333333333'
 const varId = '44444444-4444-4444-8444-444444444444'
 const pUnitId = '55555555-5555-4555-8555-555555555555'
@@ -31,7 +30,7 @@ describe('inventoryOutbox offline CRUD with operation_id', () => {
       units: [{ id: 'base', label: 'pc', factor: 1, priceCentavos: 1500, allowFraction: false }],
     }, ownerUser)
 
-    const createOp = await enqueueInventoryOperation({
+    await enqueueInventoryOperation({
       user: ownerUser,
       action: 'create',
       operationId: '66666666-6666-4666-8666-666666666666',
@@ -56,20 +55,24 @@ describe('inventoryOutbox offline CRUD with operation_id', () => {
 
     expect(await pendingInventoryOpCount(ownerUser)).toBe(1)
 
-    const rpc = vi.fn(async (name, args) => {
-      if (name === 'create_product') {
-        expect(args.payload.operation_id).toBe(createOp.operationId)
-        expect(args.payload.name).toBe('Kopiko Blanca')
-        return { data: { product_id: prodId, variant_id: varId, product_unit_id: pUnitId, status: 'created' }, error: null }
-      }
-      return { data: null, error: null }
-    })
+    const writes = []
     const client = {
-      rpc,
-      from: vi.fn(() => {
+      from: vi.fn((table) => {
+        let op = 'select'
+        let payload = null
         const chain = {
           select: () => chain,
-          eq: async () => ({ data: [{ id: unitId, code: 'pc', name: 'Piece' }], error: null }),
+          insert: (row) => { op = 'insert'; payload = row; writes.push({ table, op, payload: row }); return chain },
+          update: (row) => { op = 'update'; payload = row; writes.push({ table, op, payload: row }); return chain },
+          eq: () => chain,
+          single: async () => ({
+            data: table === 'products'
+              ? { product_id: prodId, store_id: ownerUser.storeId, ...payload }
+              : { inventory_id: pUnitId, product_id: prodId, ...payload },
+            error: null,
+          }),
+          then: (resolve) => Promise.resolve({ data: [], error: null }).then(resolve),
+          catch: () => Promise.resolve({ data: null, error: null }),
         }
         return chain
       }),
@@ -78,7 +81,8 @@ describe('inventoryOutbox offline CRUD with operation_id', () => {
     const res = await flushPendingInventoryOps({ user: ownerUser, client, allowHosted: true })
     expect(res.synced).toBe(1)
     expect(await pendingInventoryOpCount(ownerUser)).toBe(0)
-    const migrated = await db.storeProducts.get([ownerUser.storeId, varId])
+    expect(writes.find((w) => w.table === 'products' && w.op === 'insert')?.payload?.name).toBe('Kopiko Blanca')
+    const migrated = await db.storeProducts.get([ownerUser.storeId, prodId])
     expect(migrated?.catalogProductId).toBe(prodId)
     expect(await db.storeProducts.get([ownerUser.storeId, localId])).toBeUndefined()
   })
@@ -116,14 +120,20 @@ describe('inventoryOutbox offline CRUD with operation_id', () => {
       catalogProductId: prodId,
     })
 
-    const rpc = vi.fn(async () => ({ data: { status: 'ok' }, error: null }))
+    const writes = []
     const client = {
-      rpc,
-      from: vi.fn(() => {
+      from: vi.fn((table) => {
+        let op = 'select'
+        let payload = null
         const chain = {
           select: () => chain,
+          insert: (row) => { op = 'insert'; payload = row; writes.push({ table, op, payload: row }); return chain },
+          update: (row) => { op = 'update'; payload = row; writes.push({ table, op, payload: row }); return chain },
+          delete: () => { op = 'delete'; writes.push({ table, op }); return chain },
           eq: () => chain,
-          single: async () => ({ data: { base_unit_id: unitId }, error: null }),
+          single: async () => ({ data: { product_id: prodId, store_id: ownerUser.storeId, ...payload }, error: null }),
+          then: (resolve) => Promise.resolve({ data: null, error: null }).then(resolve),
+          catch: () => Promise.resolve({ data: null, error: null }),
         }
         return chain
       }),
@@ -131,11 +141,7 @@ describe('inventoryOutbox offline CRUD with operation_id', () => {
 
     const res = await flushPendingInventoryOps({ user: ownerUser, client, allowHosted: true })
     expect(res.synced).toBe(2)
-    expect(rpc).toHaveBeenCalledWith('update_product', expect.objectContaining({
-      target_store: ownerUser.storeId,
-      product: prodId,
-      payload: expect.objectContaining({ operation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }),
-    }))
-    expect(rpc).toHaveBeenCalledWith('archive_product', { target_store: ownerUser.storeId, product: prodId })
+    expect(writes.some((w) => w.table === 'products' && w.op === 'update' && w.payload.name === 'Edited')).toBe(true)
+    expect(writes.some((w) => w.table === 'products' && w.op === 'delete')).toBe(true)
   })
 })

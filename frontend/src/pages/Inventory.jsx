@@ -13,10 +13,10 @@ import { usePOS } from '../context/POSContext'
 import { useAuth } from '../context/AuthContext'
 import { supabase } from '../services/supabase'
 import { adjustSupabaseStock, archiveSupabaseProduct, createSupabaseProduct, updateSupabaseProduct } from '../services/supabaseInventory'
-import { ensureRegisteredStoreDevice, isHostedSyncEnabled, syncService } from '../services/sync'
+import { isHostedSyncEnabled, syncService } from '../services/sync'
 import { enqueueInventoryOperation, resolveTargetUnitCode } from '../services/inventoryOutbox'
 import { getLowStockThreshold } from '../services/stockValidation'
-import { isUuid } from '../database/deviceIdentity'
+import { isEntityId } from '../database/deviceIdentity'
 import { uploadProductImageToStorage } from '../utils/productImage'
 
 const slug = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'product'
@@ -120,13 +120,13 @@ export default function Inventory() {
     requireOwner(scope)
     const barcode = form.barcode.trim() || generateBarcode()
     const now = new Date().toISOString()
-    let serverVariantId = editing?.serverVariantId || (isUuid(editing?.id) ? editing.id : null)
-    let catalogProductId = editing?.catalogProductId || null
+    let serverVariantId = editing?.serverVariantId || (isEntityId(editing?.id) ? String(editing.id) : null)
+    let catalogProductId = editing?.catalogProductId || (isEntityId(editing?.productId) ? editing.productId : null)
     if (!catalogProductId && serverVariantId) {
       const cached = await db.storeProducts.get([scope.storeId, serverVariantId])
       if (cached?.catalogProductId) catalogProductId = cached.catalogProductId
     }
-    let serverBaseUnitId = editing?.units?.[0]?.serverUnitId || (isUuid(editing?.units?.[0]?.id) ? editing.units[0].id : null)
+    let serverBaseUnitId = editing?.units?.[0]?.serverUnitId || (isEntityId(editing?.units?.[0]?.id) ? String(editing.units[0].id) : null)
     let uploadedImagePath = editing?.imagePath || null
 
     const categoryName = form.category === 'Others' ? form.customCategory.trim() : form.category
@@ -135,49 +135,44 @@ export default function Inventory() {
     const onlineHosted = isHostedSyncEnabled() && typeof navigator !== 'undefined' && navigator.onLine !== false
 
     if (onlineHosted) {
-      const targetUnitCode = resolveTargetUnitCode(form.baseUnit)
-      const { data: unitRows, error: unitErr } = await supabase
-        .from('units_of_measure')
-        .select('id, code, name')
-        .eq('store_id', scope.storeId)
-      if (unitErr) throw new Error(`Could not verify store units: ${unitErr.message}`)
-      const matchedUnit = (unitRows || []).find((u) => u.code === targetUnitCode) || (unitRows || [])[0]
-      if (!matchedUnit) throw new Error('Store units of measure are not initialized.')
+      const unitCode = resolveTargetUnitCode(form.baseUnit)
+      const unitLabel = form.baseUnit || 'Piece'
 
-      if (editing && isUuid(catalogProductId) && isUuid(serverVariantId)) {
+      if (editing && isEntityId(catalogProductId || serverVariantId)) {
+        const targetProductId = catalogProductId || serverVariantId
         if (form.image && form.image.startsWith('data:image/')) {
-          const storagePath = await uploadProductImageToStorage({
-            client: supabase,
-            storeId: scope.storeId,
-            productId: catalogProductId,
-            dataUrl: form.image,
-          })
-          if (storagePath) uploadedImagePath = storagePath
+          try {
+            const storagePath = await uploadProductImageToStorage({
+              client: supabase,
+              storeId: scope.storeId,
+              productId: targetProductId,
+              dataUrl: form.image,
+            })
+            if (storagePath) uploadedImagePath = storagePath
+          } catch {
+            /* ignore missing image bucket */
+          }
         } else if (!form.image) {
           uploadedImagePath = null
         }
-        const { data: variantRow } = await supabase
-          .from('product_variants')
-          .select('base_unit_id')
-          .eq('store_id', scope.storeId)
-          .eq('id', serverVariantId)
-          .single()
         await updateSupabaseProduct({
           user,
-          productId: catalogProductId,
+          productId: targetProductId,
           product: {
             operation_id: operationId,
-            variant_id: serverVariantId,
             name: form.name.trim(),
             description: form.description.trim(),
-            category_name: categoryName,
+            category: categoryName,
             image_path: uploadedImagePath,
             sku: editing.sku || barcode,
             barcode,
-            base_unit_id: variantRow?.base_unit_id || matchedUnit.id,
+            unit_code: unitCode,
+            unit_label: unitLabel,
             reorder_level: form.reorderLevel === '' ? 0 : Number(form.reorderLevel),
             purchase_cost: Number(form.cost || 0),
             selling_price: Number(form.price),
+            supplier: form.supplier?.trim() || null,
+            expiration_date: form.expirationDate || null,
           },
         })
       } else if (!editing) {
@@ -187,45 +182,41 @@ export default function Inventory() {
             operation_id: operationId,
             name: form.name.trim(),
             description: form.description.trim(),
-            category_name: categoryName,
+            category: categoryName,
             sku: barcode,
             barcode,
-            base_unit_id: matchedUnit.id,
+            unit_code: unitCode,
+            unit_label: unitLabel,
+            conversion_factor: 1,
             reorder_level: form.reorderLevel === '' ? 0 : Number(form.reorderLevel),
             purchase_cost: Number(form.cost || 0),
             selling_price: Number(form.price),
             initial_quantity: Math.round(Number(form.stock) * 1000) / 1000,
+            supplier: form.supplier?.trim() || null,
+            expiration_date: form.expirationDate || null,
           },
         })
-        serverVariantId = created.variant_id
         catalogProductId = created.product_id
-        serverBaseUnitId = created.product_unit_id
-        if (form.image && form.image.startsWith('data:image/') && isUuid(catalogProductId)) {
-          const storagePath = await uploadProductImageToStorage({
-            client: supabase,
-            storeId: scope.storeId,
-            productId: catalogProductId,
-            dataUrl: form.image,
-          })
-          if (storagePath) {
-            uploadedImagePath = storagePath
-            await updateSupabaseProduct({
-              user,
+        serverVariantId = String(created.product_id)
+        serverBaseUnitId = String(created.product_id)
+        if (form.image && form.image.startsWith('data:image/') && isEntityId(catalogProductId)) {
+          try {
+            const storagePath = await uploadProductImageToStorage({
+              client: supabase,
+              storeId: scope.storeId,
               productId: catalogProductId,
-              product: {
-                variant_id: serverVariantId,
-                name: form.name.trim(),
-                description: form.description.trim(),
-                category_name: categoryName,
-                image_path: uploadedImagePath,
-                sku: barcode,
-                barcode,
-                base_unit_id: matchedUnit.id,
-                reorder_level: form.reorderLevel === '' ? 0 : Number(form.reorderLevel),
-                purchase_cost: Number(form.cost || 0),
-                selling_price: Number(form.price),
-              },
-            }).catch(() => { })
+              dataUrl: form.image,
+            })
+            if (storagePath) {
+              uploadedImagePath = storagePath
+              await updateSupabaseProduct({
+                user,
+                productId: catalogProductId,
+                product: { image_path: uploadedImagePath },
+              }).catch(() => { })
+            }
+          } catch {
+            /* ignore missing image bucket */
           }
         }
       } else {
@@ -354,31 +345,18 @@ export default function Inventory() {
   const stockIn = async (quantity, note) => {
     requireOwner(scope)
     if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('Enter a quantity greater than zero.')
-    const variantUuid = stockProduct?.serverVariantId || (isUuid(stockProduct?.id) ? stockProduct.id : null)
+    const targetProductId = stockProduct?.catalogProductId || stockProduct?.productId || stockProduct?.serverVariantId || (isEntityId(stockProduct?.id) ? stockProduct.id : null)
     const operationId = createSecureUuid()
     const cleanReason = (note && note.trim().length >= 3) ? note.trim() : 'Stock in delivery'
-    let nextVersion = (stockProduct?.stockVersion ?? 0)
+    const nextVersion = (stockProduct?.stockVersion ?? 0)
     let confirmedServerStock = null
     let queueStockOp = false
-    if (isHostedSyncEnabled() && typeof navigator !== 'undefined' && navigator.onLine && isUuid(variantUuid)) {
-      const device = await ensureRegisteredStoreDevice({ user })
-      const { data: balRow } = await supabase
-        .from('inventory_balances')
-        .select('version')
-        .eq('store_id', scope.storeId)
-        .eq('variant_id', variantUuid)
-        .single()
-      const expectedVersion = Number.isSafeInteger(balRow?.version) ? balRow.version : (stockProduct?.stockVersion ?? 0)
+    if (isHostedSyncEnabled() && typeof navigator !== 'undefined' && navigator.onLine && isEntityId(targetProductId)) {
       const adjusted = await adjustSupabaseStock({
         user,
-        deviceId: device.deviceId,
-        operationId,
-        variantId: variantUuid,
+        productId: targetProductId,
         quantityDelta: quantity,
-        expectedVersion,
-        reason: cleanReason,
       })
-      if (Number.isSafeInteger(adjusted?.version)) nextVersion = adjusted.version
       if (adjusted?.quantity !== undefined && adjusted?.quantity !== null && Number.isFinite(Number(adjusted.quantity))) {
         confirmedServerStock = Math.round(Number(adjusted.quantity) * 1000) / 1000
       }
@@ -413,8 +391,8 @@ export default function Inventory() {
         action: 'stock_in',
         operationId,
         localProductId: stockProduct.id,
-        catalogProductId: stockProduct.catalogProductId || null,
-        serverVariantId: variantUuid,
+        catalogProductId: stockProduct.catalogProductId || targetProductId || null,
+        serverVariantId: targetProductId ? String(targetProductId) : null,
         payload: { quantityDelta: quantity, reason: cleanReason },
       })
     }
@@ -428,8 +406,9 @@ export default function Inventory() {
     if (!window.confirm(`Delete ${product.name}? This cannot be undone.`)) return
     const operationId = createSecureUuid()
     let queueDeleteOp = false
-    if (isHostedSyncEnabled() && typeof navigator !== 'undefined' && navigator.onLine && isUuid(product?.catalogProductId)) {
-      await archiveSupabaseProduct({ user, productId: product.catalogProductId })
+    const targetProductId = product?.catalogProductId || product?.productId || (isEntityId(product?.id) ? product.id : null)
+    if (isHostedSyncEnabled() && typeof navigator !== 'undefined' && navigator.onLine && isEntityId(targetProductId)) {
+      await archiveSupabaseProduct({ user, productId: targetProductId })
     } else {
       queueDeleteOp = true
     }

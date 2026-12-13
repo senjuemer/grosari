@@ -323,47 +323,49 @@ describe('analyticsData consistency and permissions', () => {
     expect(snap.records.confirmedEload).toHaveLength(1)
   })
 
-  it('loads Cashier own cloud-synced GCash and E-Load metrics across devices while filtering out other actors', async () => {
+  it('loads 10-table cloud GCash & E-Load metrics, formats +639... numbers, and strips costs from Cashiers', async () => {
     vi.stubEnv('VITE_ENABLE_HOSTED_BUSINESS_OPERATIONS', 'true')
     const cloudTables = {
       gcash: [
-        { id: 'g-c1', store_id: 'store-1', operation_id: 'op-g1', tx_type: 'cash_in', customer_name: 'Maria', mobile_number: '0917', principal_amount: 500, service_fee: 10, reference_number: 'REF1', occurred_at: '2026-11-27T08:00:00+08:00', actor_id: cashier.id, created_at: '2026-11-27T08:00:00+08:00' },
-        { id: 'g-other', store_id: 'store-1', operation_id: 'op-g2', tx_type: 'cash_out', customer_name: 'Pedro', mobile_number: '0918', principal_amount: 900, service_fee: 20, reference_number: 'REF2', occurred_at: '2026-11-27T09:00:00+08:00', actor_id: 'other-cashier', created_at: '2026-11-27T09:00:00+08:00' },
+        { gcash_id: 1, option: 'cash_in', customer_name: 'Maria', mobile_number: 639171234567, principal_amount: 500, service_fee: 10, reference_number: 'REF1', occurred_at: '2026-11-27T08:00:00+08:00', created_at: '2026-11-27T08:00:00+08:00' },
+        { gcash_id: 2, option: 'cash_out', customer_name: 'Pedro', mobile_number: 639181234567, principal_amount: 900, service_fee: 20, reference_number: 'REF2', occurred_at: '2026-11-27T09:00:00+08:00', created_at: '2026-11-27T09:00:00+08:00' },
       ],
       eload: [
-        { id: 'e-c1', store_id: 'store-1', operation_id: 'op-e1', network: 'Smart', mobile_number: '0999', load_amount: 48, service_fee: 2, total_charged: 50, reference_number: 'ER1', actor_id: cashier.id, created_at: '2026-11-27T08:15:00+08:00' },
-        { id: 'e-other', store_id: 'store-1', operation_id: 'op-e2', network: 'Globe', mobile_number: '0917', load_amount: 95, service_fee: 5, total_charged: 100, reference_number: 'ER2', actor_id: owner.id, created_at: '2026-11-27T08:30:00+08:00' },
+        { eload_id: 1, network: 'Smart', mobile_number: 639991234567, promo_name: 'Giga50', load_amount: 50, cost: 48, service_fee: 2, reference_number: 'ER1', created_at: '2026-11-27T08:15:00+08:00' },
+        { eload_id: 2, network: 'Globe', mobile_number: 639171234567, promo_name: '', load_amount: 100, cost: 95, service_fee: 5, reference_number: 'ER2', created_at: '2026-11-27T08:30:00+08:00' },
       ],
     }
     const mockClient = {
-      from: (table) => ({
-        select: () => ({
-          eq: () => {
-            const payload = Promise.resolve({ data: cloudTables[table] || [], error: null })
-            payload.limit = () => payload
-            return payload
-          },
-        }),
-      }),
+      from: (table) => {
+        const makeChain = () => {
+          const result = Promise.resolve({ data: cloudTables[table] || [], error: null })
+          result.eq = () => makeChain()
+          result.order = () => makeChain()
+          result.limit = () => makeChain()
+          return result
+        }
+        return { select: () => makeChain() }
+      },
     }
 
     try {
       const cashierDataset = await loadStoreAnalyticsDataset({ user: cashier, client: mockClient, forceRefresh: true })
-      expect(cashierDataset.gcash).toHaveLength(1)
-      expect(cashierDataset.gcash[0].reference).toBe('REF1')
-      expect(cashierDataset.eload).toHaveLength(1)
-      expect(cashierDataset.eload[0].reference).toBe('ER1')
+      expect(cashierDataset.gcash).toHaveLength(2)
+      expect(cashierDataset.gcash[0].phone).toBe('+639171234567')
+      expect(cashierDataset.eload).toHaveLength(2)
+      expect(cashierDataset.eload[0]).not.toHaveProperty('costCentavos')
 
       const range = resolveDateRange('today', '', '', new Date('2026-11-27T10:00:00+08:00'))
       const snap = computeAnalyticsSnapshot(cashierDataset, range)
       expect(snap.kpis.gcashCashInCentavos).toBe(50000)
-      expect(snap.kpis.gcashServiceFeesCentavos).toBe(1000)
-      expect(snap.kpis.eloadSalesCentavos).toBe(5000)
+      expect(snap.kpis.gcashServiceFeesCentavos).toBe(3000)
+      expect(snap.kpis.eloadSalesCentavos).toBe(15000)
       expect(snap.kpis.expensesCentavos).toBeNull()
 
       const ownerDataset = await loadStoreAnalyticsDataset({ user: owner, client: mockClient, forceRefresh: true })
       expect(ownerDataset.gcash).toHaveLength(2)
       expect(ownerDataset.eload).toHaveLength(2)
+      expect(ownerDataset.eload[0].costCentavos).toBe(4800)
     } finally {
       vi.unstubAllEnvs()
     }

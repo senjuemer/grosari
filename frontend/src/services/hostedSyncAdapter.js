@@ -1,6 +1,6 @@
 import { db } from '../database/localDb'
 import { getLocalScope, belongsToScope, createSecureUuid } from '../database/localScope'
-import { cachedDevice, isUuid } from '../database/deviceIdentity'
+import { cachedDevice, isEntityId, isUuid } from '../database/deviceIdentity'
 import { assertDevice } from './deviceAuthorization'
 import { visibleProduct, visibleSale } from '../database/cachePermissions'
 import { decimalPesos as amount, pesoCentavos, validateSaleMoney } from './syncMoney'
@@ -32,7 +32,7 @@ async function prepare(event, user) {
         const items = event.payload.items.map(line => {
           const mappings = prior.lineMap?.filter(mapping => mapping.productId === line.productId && mapping.unitId === line.unitId) || []
           const mapping = mappings[0]
-          if (mappings.length !== 1 || !isUuid(mapping.serverUnitId) || !isUuid(mapping.serverVariantId) || mapping.factor !== line.conversionFactor) throw failure('OPERATION_PAYLOAD_CONFLICT')
+          if (mappings.length !== 1 || !isEntityId(mapping.serverUnitId) || !isEntityId(mapping.serverVariantId) || mapping.factor !== line.conversionFactor) throw failure('OPERATION_PAYLOAD_CONFLICT')
           return { unit_id: mapping.serverUnitId, expected_variant_id: mapping.serverVariantId, expected_factor: String(mapping.factor), quantity: line.quantity, expected_price: amount(line.unitPriceCentavos) }
         })
         const gcashFields = event.payload.paymentMethod === 'gcash'
@@ -61,7 +61,7 @@ async function prepare(event, user) {
       const unit = units[0]
       const serverUnitId = unit?.serverUnitId
       const serverVariantId = product?.serverVariantId
-      if (units.length !== 1 || !isUuid(serverVariantId) || !isUuid(serverUnitId) || unit.serverVariantId !== serverVariantId || unit.factor !== line.conversionFactor || !Number.isFinite(unit.factor) || unit.factor <= 0
+      if (units.length !== 1 || !isEntityId(serverVariantId) || !isEntityId(serverUnitId) || unit.serverVariantId !== serverVariantId || unit.factor !== line.conversionFactor || !Number.isFinite(unit.factor) || unit.factor <= 0
         || products.filter(candidate => candidate.serverVariantId === serverVariantId).length !== 1
         || products.flatMap(candidate => candidate.units || []).filter(candidate => candidate.serverUnitId === serverUnitId).length !== 1
         || !Number.isFinite(line.quantity) || line.quantity <= 0 || Math.abs(line.quantity * 1000 - Math.round(line.quantity * 1000)) > 1e-7) throw failure('UNMAPPED_PRODUCT_UNIT')
@@ -94,7 +94,7 @@ function normalizedSale(sale, event) {
     const unitId = mapping?.serverUnitId || item.unitId
     const variantId = mapping?.serverVariantId || item.productId
     const factor = mapping?.factor ?? item.conversionFactor ?? 1
-    if (!isUuid(unitId)) throw failure('UNMAPPED_PRODUCT_UNIT')
+    if (!isEntityId(unitId)) throw failure('UNMAPPED_PRODUCT_UNIT')
     const prior = expected.get(unitId)
     if (prior && prior.price !== item.unitPriceCentavos) throw failure('SALE_EVIDENCE_CONFLICT')
     if (!factor) throw failure('SALE_EVIDENCE_CONFLICT')
@@ -139,7 +139,8 @@ export function createHostedSyncAdapter({ enabled = false, clientFactory, getSes
   }
   function acknowledgement(data, event, acknowledgedAt = clock().toISOString()) {
     try {
-      if (!data || Array.isArray(data) || Object.keys(data).some(key => !['status', 'sale_id', 'receipt_number', 'total'].includes(key)) || data.status !== 'applied' || !isUuid(data.sale_id) || data.receipt_number !== `R-${data.sale_id}` || !Number.isFinite(Date.parse(acknowledgedAt))) throw failure('INVALID_ACKNOWLEDGEMENT')
+      const validReceipt = typeof data?.receipt_number === 'string' && /^R-[A-Za-z0-9-]+$/.test(data.receipt_number)
+      if (!data || Array.isArray(data) || Object.keys(data).some(key => !['status', 'sale_id', 'receipt_number', 'total'].includes(key)) || data.status !== 'applied' || !isEntityId(data.sale_id) || !validReceipt || !Number.isFinite(Date.parse(acknowledgedAt))) throw failure('INVALID_ACKNOWLEDGEMENT')
       const totalCentavos = pesoCentavos(data.total)
       if (totalCentavos !== event.payload.totalCentavos) throw failure('INVALID_ACKNOWLEDGEMENT')
       return { status: 'accepted', operationId: event.operationId, serverSaleId: data.sale_id, receiptNumber: data.receipt_number, acknowledgedAt, totalCentavos }
@@ -167,7 +168,7 @@ export function createHostedSyncAdapter({ enabled = false, clientFactory, getSes
     const deviceId = cachedDevice(actor)?.deviceId
     const client = await context(actor, deviceId)
     const snapshotId = await call(client, 'begin_store_sync_snapshot', { target_store: actor.storeId, device: deviceId, request_id: createSecureUuid() }, actor)
-    if (!isUuid(snapshotId) || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) throw failure('INVALID_SNAPSHOT')
+    if (!isEntityId(snapshotId) || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) throw failure('INVALID_SNAPSHOT')
     const result = { products: [], transactions: [], appliedOperationIds: [] }
     for (const section of Object.keys(result)) {
       let offset = 0

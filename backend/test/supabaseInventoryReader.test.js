@@ -14,13 +14,34 @@ function reset() {
     calls: [],
     failure: null,
     datasets: {
-      products: [{ id: 'product-1', store_id: storeId, category_id: 'category-1', name: 'Rice', description: 'Good rice', image_path: null, updated_at: '2026-01-01', archived_at: null }],
-      product_variants: [{ id: 'variant-1', store_id: storeId, product_id: 'product-1', base_unit_id: 'unit-1', sku: 'RICE-1', name: 'Default', reorder_level: 2, archived_at: null }],
-      units_of_measure: [{ id: 'unit-1', store_id: storeId, code: 'kg', name: 'Kilogram', fractional: false }],
-      product_units: [{ id: 'product-unit-1', store_id: storeId, variant_id: 'variant-1', unit_id: 'unit-1', factor: 1, selling_price: 55, archived_at: null }],
-      product_barcodes: [{ store_id: storeId, product_unit_id: 'product-unit-1', barcode: '123' }],
-      inventory_balances: [{ store_id: storeId, variant_id: 'variant-1', quantity: 8, version: 3 }],
-      product_costs: [{ store_id: storeId, variant_id: 'variant-1', purchase_cost: 40 }],
+      products: [{
+        product_id: 101,
+        store_id: storeId,
+        category: 'Grains',
+        sku: 'RICE-1',
+        name: 'Rice',
+        description: 'Good rice',
+        unit_code: 'kg',
+        unit_label: 'Kilogram',
+        conversion_factor: 1,
+        purchase_cost: 40,
+        selling_price: 55,
+        barcode: '123',
+        is_default: true,
+        image_path: null,
+        supplier: 'Local Mill',
+        expiration_date: null,
+        created_at: '2026-01-01',
+        updated_at: '2026-01-01',
+      }],
+      inventory: [{
+        inventory_id: 201,
+        product_id: 101,
+        store_id: storeId,
+        quantity: 8,
+        reorder_level: 2,
+        updated_at: '2026-01-01',
+      }],
     },
   })
 }
@@ -56,30 +77,22 @@ describe('user-scoped Supabase inventory reader', () => {
     assert.equal(result.products[0].costCentavos, 4000)
     assert.equal(clients.length, 1)
     assert.ok(state.calls.every((call) => call.token === tokenA))
-    assert.deepEqual(state.calls.map((call) => call.table).sort(), ['inventory_balances', 'product_barcodes', 'product_costs', 'product_units', 'product_variants', 'products', 'units_of_measure'])
-    const fieldByTable = {
-      products: SUPABASE_INVENTORY_FIELDS.products,
-      product_variants: SUPABASE_INVENTORY_FIELDS.variants,
-      units_of_measure: SUPABASE_INVENTORY_FIELDS.units,
-      product_units: SUPABASE_INVENTORY_FIELDS.productUnits,
-      product_barcodes: SUPABASE_INVENTORY_FIELDS.barcodes,
-      inventory_balances: SUPABASE_INVENTORY_FIELDS.balances,
-      product_costs: SUPABASE_INVENTORY_FIELDS.costs,
-    }
-    assert.ok(state.calls.every((call) => call.columns === fieldByTable[call.table]))
+    assert.deepEqual(state.calls.map((call) => call.table).sort(), ['inventory', 'products'])
+    assert.equal(state.calls.find((c) => c.table === 'products').columns, SUPABASE_INVENTORY_FIELDS.productsOwner)
+    assert.equal(state.calls.find((c) => c.table === 'inventory').columns, SUPABASE_INVENTORY_FIELDS.inventory)
   })
 
-  test('Cashier never queries costs and receives no cost field', async () => {
+  test('Cashier never queries purchase_cost and receives no cost field', async () => {
     const reader = createSupabaseInventoryReader({ clientFactory: async () => clientFor(tokenB) })
     const result = await reader({ storeId, role: 'cashier', accessToken: tokenB })
     assert.equal(result.canReadCost, false)
     assert.equal(result.products[0].costCentavos, undefined)
-    assert.equal(state.calls.some((call) => call.table === 'product_costs'), false)
+    assert.equal(state.calls.find((c) => c.table === 'products').columns.includes('purchase_cost'), false)
   })
 
-  test('requires UUID, role, access token, and a non-elevated client', async () => {
+  test('requires valid ID (UUID or BIGINT), role, access token, and a non-elevated client', async () => {
     const reader = createSupabaseInventoryReader({ clientFactory: async () => clientFor(tokenA) })
-    await assert.rejects(() => reader({ storeId: 'bad', role: 'owner', accessToken: tokenA }), /storeId.*UUID/)
+    await assert.rejects(() => reader({ storeId: 'bad', role: 'owner', accessToken: tokenA }), /storeId must be a valid ID/)
     await assert.rejects(() => reader({ storeId, role: 'manager', accessToken: tokenA }), /valid store role/)
     await assert.rejects(() => reader({ storeId, role: 'owner' }), /access token/)
     const elevated = createSupabaseInventoryReader({ clientFactory: async () => ({ serviceRole: true, from() {} }) })
@@ -87,33 +100,31 @@ describe('user-scoped Supabase inventory reader', () => {
   })
 
   test('returns empty products when the RLS-scoped result is empty', async () => {
-    state.datasets.products = []; state.datasets.product_variants = []
+    state.datasets.products = []; state.datasets.inventory = []
     const reader = createSupabaseInventoryReader({ clientFactory: async () => clientFor(tokenA) })
     const result = await reader({ storeId, role: 'owner', accessToken: tokenA })
     assert.deepEqual(result, { products: [], categories: [], canReadCost: true })
   })
 
-  test('excludes archived products and variants through query filters', async () => {
-    state.datasets.products.push({ ...state.datasets.products[0], id: 'archived-product', archived_at: '2026-01-02' })
-    state.datasets.product_variants.push({ ...state.datasets.product_variants[0], id: 'archived-variant', product_id: 'archived-product', archived_at: '2026-01-02' })
+  test('supports BIGINT store and product IDs and filters cleanly by store', async () => {
+    state.datasets.products[0].store_id = 55
+    state.datasets.inventory[0].store_id = 55
     const reader = createSupabaseInventoryReader({ clientFactory: async () => clientFor(tokenA) })
-    const result = await reader({ storeId, role: 'owner', accessToken: tokenA })
+    const result = await reader({ storeId: '55', role: 'owner', accessToken: tokenA })
     assert.equal(result.products.length, 1)
-    assert.ok(state.calls.filter((call) => ['products', 'product_variants'].includes(call.table)).length === 2)
+    assert.equal(result.products[0].id, '101')
+    assert.equal(result.products[0].stockBase, 8)
   })
 
-  test('fails closed on missing relations, duplicates, cross-store rows, and query errors', async () => {
-    state.datasets.product_units = []
+  test('fails closed on duplicates, cross-store rows, and query errors', async () => {
+    state.datasets.inventory.push({ ...state.datasets.inventory[0], inventory_id: 202 })
     const reader = createSupabaseInventoryReader({ clientFactory: async () => clientFor(tokenA) })
-    await assert.rejects(() => reader({ storeId, role: 'owner', accessToken: tokenA }), /no selling unit/)
+    await assert.rejects(() => reader({ storeId, role: 'owner', accessToken: tokenA }), /duplicate or invalid inventory/)
 
-    reset(); state.datasets.inventory_balances.push({ store_id: storeId, variant_id: 'variant-1', quantity: 9, version: 4 })
-    await assert.rejects(() => reader({ storeId, role: 'owner', accessToken: tokenA }), /duplicate or invalid balance/)
-
-    reset(); state.datasets.products.push({ ...state.datasets.products[0], id: 'other-product', store_id: otherStoreId })
+    reset(); state.datasets.products.push({ ...state.datasets.products[0], product_id: 102, store_id: otherStoreId })
     const isolated = await reader({ storeId, role: 'owner', accessToken: tokenA })
-    assert.equal(isolated.products.some((product) => product.catalogProductId === 'other-product'), false)
-    assert.ok(state.calls.filter((call) => call.table !== 'product_costs').every((call) => call.filters.some(([column, value]) => column === 'store_id' && value === storeId)))
+    assert.equal(isolated.products.some((product) => product.catalogProductId === 102), false)
+    assert.ok(state.calls.every((call) => call.filters.some(([column, value]) => column === 'store_id' && value === storeId)))
 
     reset(); state.failure = new Error('query failed')
     await assert.rejects(() => reader({ storeId, role: 'owner', accessToken: tokenA }), /Could not load inventory/)

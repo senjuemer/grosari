@@ -9,8 +9,12 @@ import {
   useState,
 } from 'react'
 import { supabase } from '../services/supabase'
+import { toBigIntId } from '../database/deviceIdentity'
+import { fromDbPhMobile } from '../utils/phMobile'
 import { formatFullName, normalizeNamePart } from '../utils/name'
 import {
+  clearApiSessionToken,
+  getApiSessionToken,
   loginWithMobilePin as loginWithMobilePinService,
   resetPinWithOtp as resetPinWithOtpService,
   signUpWithMobilePin as signUpWithMobilePinService,
@@ -46,10 +50,11 @@ const AuthContext = createContext(null)
 async function getGrosariUser(authUser, selectedStoreId) {
   if (!authUser) return null
 
+  const uid = toBigIntId(authUser.id) ?? authUser.id
   const { data, error } = await supabase
-    .from('store_memberships')
-    .select('store_id, role, status, stores(name,status)')
-    .eq('user_id', authUser.id)
+    .from('users')
+    .select('user_id,store_id,mobile_number,first_name,last_name,profile_picture,role,status')
+    .eq('user_id', uid)
     .eq('status', 'active')
     .limit(1000)
 
@@ -58,16 +63,37 @@ async function getGrosariUser(authUser, selectedStoreId) {
   }
 
   if (!Array.isArray(data) || data.length >= 1000) throw new Error('Store membership listing is incomplete. Retry or contact support.')
-  const memberships = data.filter(row => row.status === 'active' && (!row.stores || row.stores.status === 'active'))
-    .map(row => ({ storeId: row.store_id, storeRole: row.role, storeName: row.stores?.name || row.store_id }))
-  if (memberships.some(row => !row.storeId || !['owner', 'cashier'].includes(row.storeRole))) throw new Error('Your account has an unsupported store role.')
-  const firstName = normalizeNamePart(authUser.user_metadata?.first_name)
-  const lastName = normalizeNamePart(authUser.user_metadata?.last_name)
+  const activeUsers = data.filter((row) => row.status === 'active' && row.store_id != null)
+  const storeIds = [...new Set(activeUsers.map((row) => row.store_id))]
+  const storeNameById = new Map()
+  if (storeIds.length > 0) {
+    const { data: stores } = await supabase
+      .from('store')
+      .select('store_id,store_name')
+      .in('store_id', storeIds)
+    if (Array.isArray(stores)) {
+      stores.forEach((s) => storeNameById.set(String(s.store_id), s.store_name || String(s.store_id)))
+    }
+  }
+
+  const memberships = activeUsers.map((row) => ({
+    storeId: String(row.store_id),
+    storeRole: row.role,
+    storeName: storeNameById.get(String(row.store_id)) || String(row.store_id),
+  }))
+  if (memberships.some((row) => !row.storeId || !['owner', 'cashier'].includes(row.storeRole))) {
+    throw new Error('Your account has an unsupported store role.')
+  }
+  const primaryUser = activeUsers[0] || data[0] || null
+  const firstName = normalizeNamePart(primaryUser?.first_name || authUser.user_metadata?.first_name)
+  const lastName = normalizeNamePart(primaryUser?.last_name || authUser.user_metadata?.last_name)
   const rawMetaName = String(authUser.user_metadata?.full_name || authUser.user_metadata?.display_name || '').trim()
   const safeMetaName = rawMetaName && !rawMetaName.includes('@') ? rawMetaName : ''
   const base = {
-    id: authUser.id,
+    id: primaryUser?.user_id != null ? String(primaryUser.user_id) : String(authUser.id),
     email: authUser.email,
+    mobileNumber: fromDbPhMobile(primaryUser?.mobile_number) || '',
+    avatarPath: primaryUser?.profile_picture || null,
     firstName,
     lastName,
     displayName: formatFullName({ firstName, lastName, displayName: safeMetaName }),
@@ -75,8 +101,7 @@ async function getGrosariUser(authUser, selectedStoreId) {
   }
   if (!memberships.length) {
     return {
-      id: authUser.id,
-      email: authUser.email,
+      ...base,
       role: 'onboarding',
       storeRole: null,
       storeId: null,
@@ -85,7 +110,7 @@ async function getGrosariUser(authUser, selectedStoreId) {
     }
   }
 
-  const membership = memberships.find(row => row.storeId === selectedStoreId) || (memberships.length === 1 ? memberships[0] : null)
+  const membership = memberships.find((row) => String(row.storeId) === String(selectedStoreId)) || (memberships.length === 1 ? memberships[0] : null)
   if (!membership) return { ...base, role: 'store-selection', storeId: null, storeRole: null, needsOnboarding: false, needsStoreSelection: true }
 
   if (!['owner', 'cashier'].includes(membership.storeRole)) {
@@ -145,7 +170,7 @@ export function AuthProvider({ children }) {
         return grosariUser
       }
     } catch (error) {
-      const offlineUser = (Boolean(supabase?.isLocalStub) || (import.meta.env.MODE !== 'test' && import.meta.env.VITE_LOCAL_ONLY === 'true') || (typeof navigator !== 'undefined' && navigator.onLine === false))
+      const offlineUser = (Boolean(supabase?.isLocalStub) || Boolean(getApiSessionToken()) || (import.meta.env.MODE !== 'test' && import.meta.env.VITE_LOCAL_ONLY === 'true') || (typeof navigator !== 'undefined' && navigator.onLine === false))
         ? readOfflineSession()
         : null
       if (offlineUser && currentRequest === requestId.current) {
@@ -205,7 +230,7 @@ export function AuthProvider({ children }) {
     setSessionError('')
     const createdUser = await signUpWithMobilePinService({ ...payload, client: supabase })
     if (currentRequest !== requestId.current) throw new Error('Your session changed. Sign in again.')
-    writeOfflineSession(createdUser.offlineAuthenticated ? createdUser : null)
+    writeOfflineSession(createdUser?.id && createdUser?.storeId ? createdUser : null)
     setUser(createdUser)
     return createdUser
   }, [])
@@ -215,7 +240,9 @@ export function AuthProvider({ children }) {
   }, [])
 
   const updateOfflineUserProfile = useCallback((updates = {}) => {
-    if (!user?.offlineAuthenticated) throw new Error('An active local account session is required.')
+    if (!user?.offlineAuthenticated && !user?.apiAuthenticated) {
+      throw new Error('An active local account session is required.')
+    }
     const updatedUser = {
       ...user,
       ...(typeof updates.displayName === 'string' ? { displayName: updates.displayName } : {}),
@@ -232,6 +259,7 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     requestId.current += 1
     writeOfflineSession(null)
+    clearApiSessionToken()
     const { error } = await supabase.auth.signOut()
 
     if (error && (typeof navigator === 'undefined' || navigator.onLine !== false)) throw error
@@ -251,8 +279,8 @@ export function AuthProvider({ children }) {
 
   const getAccessToken = useCallback(async () => {
     const { data, error } = await supabase.auth.getSession()
-    if (error || !data.session?.access_token) return null
-    return data.session.access_token
+    if (!error && data.session?.access_token) return data.session.access_token
+    return getApiSessionToken()
   }, [])
 
   const value = useMemo(

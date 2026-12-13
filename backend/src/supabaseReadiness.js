@@ -14,10 +14,14 @@ export function createSupabaseReadiness({ supabase, supabasePublishableKey }, fe
           && createPublicKey({ key, format: 'jwk' }).asymmetricKeyType === 'ec')
       })(),
       (async () => {
-        const response = await fetchImpl(supabase.url + '/rest/v1/store_memberships?select=id&limit=0', {
+        const response = await fetchImpl(supabase.url + '/rest/v1/store?select=store_id&limit=0', {
           headers: { apikey: supabasePublishableKey }, signal: AbortSignal.timeout(3500), redirect: 'error',
         })
-        return [401, 403].includes(response.status) && (await response.json()).code === '42501'
+        if (response.ok) {
+          const data = await response.json().catch(() => null)
+          return Array.isArray(data)
+        }
+        return [401, 403].includes(response.status) && (await response.json().catch(() => ({}))).code === '42501'
       })(),
     ])
     last = { jwks: keys.value === true, database: database.value === true }

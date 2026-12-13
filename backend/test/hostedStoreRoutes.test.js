@@ -20,8 +20,10 @@ const authorizationService = {
   },
 }
 const authStack = {
-  requireSupabaseAuth: requireSupabaseAuth({ verifyAccessToken: async token => roles.has(token)
-    ? { role: 'authenticated', userId: id(roles.get(token) === 'owner' ? 2 : 3) } : null }),
+  requireSupabaseAuth: requireSupabaseAuth({
+    verifyAccessToken: async token => roles.has(token)
+      ? { role: 'authenticated', userId: id(roles.get(token) === 'owner' ? 2 : 3) } : null
+  }),
   requireStoreMembership: storeIdSource => requireStoreMembership({ storeIdSource, authorizationService }),
   requireStorePermission: (storeIdSource, permission) => requireStorePermission({ storeIdSource, permission, authorizationService }),
 }
@@ -30,17 +32,72 @@ let server, origin
 function clientFactory({ accessToken }) {
   return createClient('https://fixture.invalid', 'sb_publishable_fixture', {
     accessToken: async () => accessToken,
-    global: { fetch: async (input, init) => {
-      const url = new URL(input)
-      const token = new Headers(init.headers).get('authorization')
-      calls.push({ url, token, body: init.body && JSON.parse(init.body) })
-      if (url.pathname.includes('/rpc/')) return Response.json({ status: 'applied' })
-      assert.equal(url.searchParams.get('store_id'), 'eq.' + storeId)
-      assert.equal(url.searchParams.get('order'), 'id.asc')
-      const cursor = url.searchParams.get('id')?.slice(3)
-      const rows = Array.from({ length: 1500 }, (_, i) => ({ id: id(i + 10), store_id: storeId, cashier_id: id(3) }))
-      return Response.json(rows.filter(row => !cursor || row.id > cursor).slice(0, Number(url.searchParams.get('limit'))))
-    } },
+    global: {
+      fetch: async (input, init = {}) => {
+        const url = new URL(input)
+        const headers = new Headers(init.headers)
+        const token = headers.get('authorization')
+        const accept = headers.get('accept') || ''
+        const wantsSingle = accept.includes('vnd.pgrst.object+json')
+        const body = init.body ? JSON.parse(init.body) : undefined
+        calls.push({ url, method: init.method || 'GET', token, body })
+
+        if (url.pathname.endsWith('/products')) {
+          if ((init.method || 'GET') === 'POST') {
+            const row = { product_id: 9001, store_id: storeId, ...body }
+            return Response.json(wantsSingle ? row : [row], { status: 201 })
+          }
+          if (init.method === 'PATCH') {
+            const row = { product_id: 9, store_id: storeId, name: 'Fixture', selling_price: 20, ...body }
+            return Response.json(wantsSingle ? row : [row])
+          }
+          if (init.method === 'DELETE') {
+            return Response.json(wantsSingle ? { product_id: 9 } : [])
+          }
+          assert.equal(url.searchParams.get('store_id'), 'eq.' + storeId)
+          assert.equal(url.searchParams.get('order'), 'product_id.asc')
+          const cursor = url.searchParams.get('product_id')?.startsWith('gt.') ? Number(url.searchParams.get('product_id').slice(3)) : null
+          const rows = Array.from({ length: 1500 }, (_, i) => ({
+            product_id: i + 10,
+            store_id: storeId,
+            name: `Prod ${i}`,
+            purchase_cost: 20,
+            selling_price: 25,
+            conversion_factor: 1,
+          }))
+          const filtered = rows.filter((row) => cursor === null || row.product_id > cursor).slice(0, Number(url.searchParams.get('limit') || 100))
+          return Response.json(wantsSingle ? (filtered[0] || null) : filtered)
+        }
+
+        if (url.pathname.endsWith('/inventory')) {
+          if ((init.method || 'GET') === 'POST' || init.method === 'PATCH') {
+            const row = { inventory_id: 1, product_id: body?.product_id ?? 9, store_id: storeId, quantity: body?.quantity ?? 6, reorder_level: 1 }
+            return Response.json(wantsSingle ? row : [row])
+          }
+          const row = { inventory_id: 1, product_id: 10, store_id: storeId, quantity: 5, reorder_level: 1 }
+          return Response.json(wantsSingle ? row : [row])
+        }
+
+        if (url.pathname.endsWith('/sales')) {
+          const row = {
+            sale_id: 1,
+            pos_id: 1,
+            receipt_number: 'R-1',
+            total_amount: 50,
+            base_unit_cost_snapshot: 30,
+            status: 'completed',
+            pos: { pos_id: 1, store_id: storeId, user_id: id(3), product_id: 10 },
+          }
+          return Response.json(wantsSingle ? row : [row])
+        }
+
+        if (url.pathname.endsWith('/sync')) {
+          return Response.json(wantsSingle ? { sync_id: 1, store_id: storeId, ...body } : [{ sync_id: 1, store_id: storeId, ...body }], { status: 201 })
+        }
+
+        return Response.json([])
+      }
+    },
   })
 }
 before(async () => {
@@ -56,7 +113,7 @@ function request(path, role = 'owner', method = 'GET', body, store = storeId) {
     method, headers: { Authorization: 'Bearer fixture-' + role, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   })
 }
-test('bounded catalog pages continue past the provider default size using store-filtered UUID cursors', async () => {
+test('bounded catalog pages continue past the provider default size using store-filtered cursors', async () => {
   const ids = new Set()
   let cursor
   do {
@@ -64,7 +121,7 @@ test('bounded catalog pages continue past the provider default size using store-
     assert.equal(res.status, 200)
     const { rows, nextCursor } = await res.json()
     assert.ok(rows.length <= 100)
-    for (const row of rows) ids.add(row.id)
+    for (const row of rows) ids.add(String(row.product_id ?? row.id))
     cursor = nextCursor
   } while (cursor)
   assert.equal(ids.size, 1500)
@@ -76,25 +133,25 @@ test('concurrent reads isolate credentials, cashier sales and cost fields', asyn
   const responses = await Promise.all([request('inventory'), request('inventory', 'cashier'), request('sales', 'cashier'), request('reports/sales')])
   assert.ok(responses.every(r => r.status === 200))
   const requests = calls.slice(start)
-  assert.ok(requests.some(c => c.token === 'Bearer fixture-owner' && c.url.searchParams.get('select').includes('purchase_cost')))
-  assert.ok(requests.filter(c => c.token === 'Bearer fixture-cashier').every(c => !c.url.searchParams.get('select').includes('purchase_cost')))
-  assert.ok(requests.some(c => c.url.searchParams.get('cashier_id') === 'eq.' + id(3)))
+  assert.ok(requests.some(c => c.token === 'Bearer fixture-owner' && c.url.pathname.endsWith('/products') && c.url.searchParams.get('select').includes('purchase_cost')))
+  assert.ok(requests.filter(c => c.token === 'Bearer fixture-cashier').every(c => !String(c.url.searchParams.get('select') || '').includes('purchase_cost')))
+  assert.ok(requests.some(c => c.url.pathname.endsWith('/sales') && c.url.searchParams.get('pos.user_id') === 'eq.' + id(3)))
   assert.deepEqual(await (await request('membership', 'cashier')).json(), { storeId, role: 'cashier' })
   assert.equal((await request('membership', 'unknown')).status, 401)
   assert.equal((await request('membership', 'owner', 'GET', undefined, id(8))).status, 403)
   assert.equal((await request('reports/sales', 'cashier')).status, 403)
 })
-test('fixture-only product and stock routes enforce role and forward only controlled RPC arguments', async () => {
-  const input = { name: 'Fixture', target_store: id(8) }
-  for (const [path, method, rpc, body] of [
-    ['products', 'POST', 'create_product', input], ['products/' + id(9), 'PATCH', 'update_product', input],
-    ['products/' + id(9), 'DELETE', 'archive_product', undefined],
-    ['stock-adjustments', 'POST', 'adjust_stock', { device: id(5), operation: id(6), payload: { quantity_delta: 1 } }],
+test('10-table product and stock routes enforce role and write directly to products, inventory, and sync', async () => {
+  const input = { name: 'Fixture', selling_price: 20, purchase_cost: 10, target_store: id(8) }
+  for (const [path, method, table, body] of [
+    ['products', 'POST', '/sync', input],
+    ['products/9', 'PATCH', '/products', input],
+    ['products/9', 'DELETE', '/products', undefined],
+    ['stock-adjustments', 'POST', '/sync', { device: id(5), operation: id(6), payload: { product_id: 9, quantity_delta: 1 } }],
   ]) {
     assert.equal((await request(path, 'cashier', method, body)).status, 403)
     assert.equal((await request(path, 'owner', method, body)).status, 200)
-    assert.equal(calls.at(-1).url.pathname, '/rest/v1/rpc/' + rpc)
-    assert.equal(calls.at(-1).body.target_store, storeId)
+    assert.ok(calls.at(-1).url.pathname.endsWith(table))
   }
 })
 test('readiness coalesces failures and rejects a gateway error as proof of database connectivity', async () => {

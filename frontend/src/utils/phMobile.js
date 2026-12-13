@@ -1,4 +1,5 @@
 const PH_MOBILE_E164_REGEX = /^\+639\d{9}$/
+const PH_MOBILE_DB_REGEX = /^639\d{9}$/
 const PIN_REGEX = /^\d{6}$/
 
 /**
@@ -21,6 +22,18 @@ export function normalizePhMobile(input) {
     normalized = `+63${stripped}`
   }
   return normalized && PH_MOBILE_E164_REGEX.test(normalized) ? normalized : null
+}
+
+export function toDbPhMobile(input) {
+  const normalized = normalizePhMobile(input)
+  if (!normalized) return null
+  const digits = normalized.slice(1)
+  return PH_MOBILE_DB_REGEX.test(digits) ? Number(digits) : null
+}
+
+export function fromDbPhMobile(input) {
+  if (input === null || input === undefined || input === '') return null
+  return normalizePhMobile(String(input))
 }
 
 export function isValidPhMobile(input) {

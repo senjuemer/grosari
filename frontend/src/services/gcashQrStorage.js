@@ -148,6 +148,15 @@ export function buildGcashQrObjectPath(storeId, mime, uniqueId = Date.now()) {
   return `${storeId}/gcash-qr/qr-${cleanUid}.${extFromMime(mime)}`
 }
 
+function toDbId(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
+  if (typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value.trim())) {
+    const n = Number(value.trim())
+    return Number.isSafeInteger(n) ? n : value.trim()
+  }
+  return value
+}
+
 export async function cacheStoreGcashQrLocally({
   storeId,
   accountName,
@@ -212,9 +221,9 @@ export async function fetchStoreGcashQr({ user, client = supabase } = {}) {
 
   try {
     const { data, error } = await client
-      .from('stores')
+      .from('store')
       .select('gcash_account_name, gcash_qr_path')
-      .eq('id', user.storeId)
+      .eq('store_id', toDbId(user.storeId))
       .maybeSingle()
 
     if (error || !data) {
@@ -309,17 +318,20 @@ export async function saveStoreGcashQr({
   }
 
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
-  if (!isLocalOnlyMode() && isOnline && typeof client?.rpc === 'function') {
-    const { error: rpcError } = await client.rpc('upsert_store_gcash_qr', {
-      target_store: user.storeId,
-      account_name: cleanAccountName,
-      qr_path: nextQrPath,
-    })
-    if (rpcError) {
+  if (!isLocalOnlyMode() && isOnline && typeof client?.from === 'function') {
+    const { error: dbError } = await client
+      .from('store')
+      .update({
+        gcash_account_name: cleanAccountName,
+        gcash_qr_path: nextQrPath,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('store_id', toDbId(user.storeId))
+    if (dbError) {
       if (file && nextQrPath && client?.storage) {
         await client.storage.from(GCASH_QR_BUCKET).remove([nextQrPath]).catch(() => { })
       }
-      throw new Error(rpcError.message || 'Could not save GCash QR settings.')
+      throw new Error(dbError.message || 'Could not save GCash QR settings.')
     }
     if (file && previousQrPath && previousQrPath !== nextQrPath && client?.storage) {
       await client.storage.from(GCASH_QR_BUCKET).remove([previousQrPath]).catch(() => { })
@@ -364,12 +376,13 @@ export async function deleteStoreGcashQr({
         throw new Error(removeError.message || 'Could not remove GCash QR image from storage.')
       }
     }
-    if (typeof client.rpc === 'function') {
-      const { error: rpcError } = await client.rpc('delete_store_gcash_qr', {
-        target_store: user.storeId,
-      })
-      if (rpcError) {
-        throw new Error(rpcError.message || 'Could not delete store GCash QR settings.')
+    if (typeof client.from === 'function') {
+      const { error: dbError } = await client
+        .from('store')
+        .update({ gcash_qr_path: null, updated_at: new Date().toISOString() })
+        .eq('store_id', toDbId(user.storeId))
+      if (dbError) {
+        throw new Error(dbError.message || 'Could not delete store GCash QR settings.')
       }
     }
   }
