@@ -1,0 +1,537 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  CloudOff,
+  Clock,
+  LoaderCircle,
+  RefreshCw,
+  ShieldCheck,
+  Wifi,
+} from 'lucide-react'
+import { Link } from 'react-router-dom'
+import PageHeader from '../components/common/PageHeader'
+import { useAuth } from '../context/AuthContext'
+import { addReconciliationNote, getReconciliationNotes, getScopedReconciliationEvents } from '../database/reconciliation'
+import { getSyncDiagnostics, isHostedSyncEnabled, syncService } from '../services/sync'
+import { deriveSyncStatusSummary, formatPhaseLabel } from '../services/syncStatus'
+import { useStoreProfile } from '../services/storeProfile'
+import { createMysqlSyncClient, listMysqlSyncClients, revokeMysqlSyncClient } from '../services/mysqlSyncClients'
+
+function formatTimestamp(iso) {
+  if (!iso) return 'Not yet recorded on this device'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return 'Not yet recorded on this device'
+  return date.toLocaleString('en-PH', { timeZone: 'Asia/Manila' })
+}
+
+function PhasePill({ label, status }) {
+  const styles =
+    status === 'ok'
+      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+      : status === 'failed' || status === 'conflict'
+        ? 'border-rose-200 bg-rose-50 text-rose-700'
+        : status === 'pending'
+          ? 'border-amber-200 bg-amber-50 text-amber-800'
+          : 'border-slate-200 bg-slate-50 text-slate-500'
+  const text =
+    status === 'ok'
+      ? 'Verified'
+      : status === 'failed'
+        ? 'Failed'
+        : status === 'conflict'
+          ? 'Conflict'
+          : status === 'pending'
+            ? 'Pending'
+            : 'Idle'
+
+  return (
+    <div className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${styles}`}>
+      <span className="font-semibold">{label}</span>
+      <span className="font-black uppercase tracking-wider text-[10px]">{text}</span>
+    </div>
+  )
+}
+
+export default function SyncCenter({ embedded = false }) {
+  const { user } = useAuth()
+  const storeProfile = useStoreProfile(user)
+  const [queue, setQueue] = useState([])
+  const [notes, setNotes] = useState({})
+  const [noteDrafts, setNoteDrafts] = useState({})
+  const [checkFeedback, setCheckFeedback] = useState(null)
+  const [syncing, setSyncing] = useState(false)
+  const [progressStep, setProgressStep] = useState('')
+  const [showDiagnostics, setShowDiagnostics] = useState(false)
+  const [diagnostics, setDiagnostics] = useState(() =>
+    user ? getSyncDiagnostics(user) : { lastSyncedAt: null, lastErrorCode: null, lastErrorMessage: null },
+  )
+  const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
+  const [mirrorClients, setMirrorClients] = useState([])
+  const [mirrorLabel, setMirrorLabel] = useState('Local MySQL Workbench Mirror')
+  const [issuedToken, setIssuedToken] = useState(null)
+  const [mirrorBusy, setMirrorBusy] = useState(false)
+  const [mirrorError, setMirrorError] = useState('')
+  const transportEnabled = isHostedSyncEnabled()
+
+  const userId = user?.id
+  const storeId = user?.storeId
+  const storeRole = user?.storeRole
+
+  const load = useCallback(async () => {
+    if (!storeId || !userId) return
+    const actor = { id: userId, storeId, storeRole }
+    const events = await getScopedReconciliationEvents(actor)
+    setQueue(events)
+    setDiagnostics(getSyncDiagnostics(actor))
+    const loadedNotes = {}
+    for (const event of events) {
+      loadedNotes[event.operationId] = await getReconciliationNotes({ user: actor, eventId: event.operationId })
+    }
+    setNotes(loadedNotes)
+    if (storeRole === 'owner' && transportEnabled) {
+      try {
+        const list = await listMysqlSyncClients({ storeId })
+        setMirrorClients(list)
+        setMirrorError('')
+      } catch {
+        setMirrorClients([])
+      }
+    }
+  }, [userId, storeId, storeRole, transportEnabled])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useEffect(() => {
+    const onNet = () => setOnline(typeof navigator === 'undefined' ? true : navigator.onLine)
+    const onProgress = (event) => {
+      if (event?.detail?.step) setProgressStep(event.detail.step)
+    }
+    const onSyncDone = () => { void load() }
+    window.addEventListener('online', onNet)
+    window.addEventListener('offline', onNet)
+    window.addEventListener('grosari:sync-progress', onProgress)
+    window.addEventListener('grosari:sync-completed', onSyncDone)
+    window.addEventListener('grosari:store-profile-updated', onSyncDone)
+    return () => {
+      window.removeEventListener('online', onNet)
+      window.removeEventListener('offline', onNet)
+      window.removeEventListener('grosari:sync-progress', onProgress)
+      window.removeEventListener('grosari:sync-completed', onSyncDone)
+      window.removeEventListener('grosari:store-profile-updated', onSyncDone)
+    }
+  }, [load])
+
+  const triggerSync = async () => {
+    if (syncing || !transportEnabled) return
+    setSyncing(true)
+    setProgressStep('Starting synchronization…')
+    setCheckFeedback(null)
+    try {
+      const result = await syncService.sync(user, { manual: true })
+      await load()
+      if (result?.state === 'synced') {
+        if (result.noChanges) {
+          setCheckFeedback({
+            tone: 'success',
+            text: 'No sync needed. Your store data is already up to date.',
+          })
+        } else {
+          setCheckFeedback({
+            tone: 'success',
+            text: 'Your store data is up to date.',
+          })
+        }
+      }
+    } finally {
+      setSyncing(false)
+      setProgressStep('')
+    }
+  }
+
+  const saveNote = async (eventId) => {
+    try {
+      await addReconciliationNote({ user, eventId, note: noteDrafts[eventId] || '' })
+      setNoteDrafts((current) => ({ ...current, [eventId]: '' }))
+      await load()
+      setCheckFeedback({ tone: 'neutral', text: 'Review note saved locally; the original sale record was not modified.' })
+    } catch (error) {
+      setCheckFeedback({ tone: 'error', text: error.message })
+    }
+  }
+
+  const handleIssueMirrorClient = async () => {
+    if (mirrorBusy || !storeId) return
+    setMirrorBusy(true)
+    setMirrorError('')
+    try {
+      const created = await createMysqlSyncClient({ storeId, label: mirrorLabel })
+      setIssuedToken(created)
+      await load()
+    } catch (error) {
+      setMirrorError(error.message)
+    } finally {
+      setMirrorBusy(false)
+    }
+  }
+
+  const handleRevokeMirrorClient = async (clientId) => {
+    if (mirrorBusy || !storeId) return
+    setMirrorBusy(true)
+    setMirrorError('')
+    try {
+      await revokeMysqlSyncClient({ storeId, clientId })
+      await load()
+    } catch (error) {
+      setMirrorError(error.message)
+    } finally {
+      setMirrorBusy(false)
+    }
+  }
+
+  const pendingSales = queue.filter((item) => item.status !== 'SYNCED').length
+  const failedOps = queue.filter((item) => ['FAILED_REVIEW', 'CONFLICT', 'RETRY_PENDING'].includes(item.status)).length
+  const pendingSettings = Boolean(storeProfile?.pendingSync)
+  const settingsConflict = Boolean(storeProfile?.conflictCloud)
+
+  const summary = deriveSyncStatusSummary({
+    online,
+    hosted: transportEnabled,
+    syncing,
+    progressStep,
+    pendingSales,
+    failedCount: failedOps,
+    pendingSettings,
+    settingsConflict,
+    diagnostics,
+  })
+
+  const toneConfig = {
+    success: {
+      Icon: CheckCircle2,
+      card: 'border-emerald-200 bg-emerald-50/50',
+      badge: 'bg-emerald-100 text-emerald-800',
+      iconWrap: 'bg-emerald-100 text-emerald-700',
+      title: 'text-emerald-950',
+      sub: 'text-emerald-800',
+    },
+    info: {
+      Icon: LoaderCircle,
+      card: 'border-blue-200 bg-blue-50/50',
+      badge: 'bg-blue-100 text-blue-800',
+      iconWrap: 'bg-blue-100 text-blue-700',
+      title: 'text-blue-950',
+      sub: 'text-blue-800',
+      spin: summary.key === 'syncing',
+    },
+    warning: {
+      Icon: CloudOff,
+      card: 'border-amber-200 bg-amber-50/60',
+      badge: 'bg-amber-100 text-amber-800',
+      iconWrap: 'bg-amber-100 text-amber-700',
+      title: 'text-amber-950',
+      sub: 'text-amber-800',
+    },
+    error: {
+      Icon: AlertCircle,
+      card: 'border-rose-200 bg-rose-50/60',
+      badge: 'bg-rose-100 text-rose-800',
+      iconWrap: 'bg-rose-100 text-rose-700',
+      title: 'text-rose-950',
+      sub: 'text-rose-800',
+    },
+    neutral: {
+      Icon: CloudOff,
+      card: 'border-slate-200 bg-slate-50',
+      badge: 'bg-slate-200 text-slate-700',
+      iconWrap: 'bg-slate-200 text-slate-700',
+      title: 'text-slate-900',
+      sub: 'text-slate-600',
+    },
+  }[summary.tone || 'neutral']
+
+  const StatusIcon = toneConfig.Icon
+  const primaryButtonLabel = !transportEnabled
+    ? 'Sync disabled'
+    : syncing
+      ? 'Synchronizing…'
+      : summary.key === 'error' || summary.key === 'cloud_refresh_failed'
+        ? 'Retry synchronization'
+        : summary.key === 'up_to_date'
+          ? 'Check updates'
+          : 'Synchronize now'
+  const Container = embedded ? 'section' : 'main'
+
+  return (
+    <Container className={`${embedded ? 'space-y-5' : 'mx-auto max-w-[1000px] p-4 pb-24 lg:p-8'}`}>
+      <PageHeader
+        title="Sync Center"
+            description={transportEnabled ? 'Review synchronization status and local reconciliation details.' : 'Review local records and reconciliation details. Cloud synchronization is disabled.'}
+        action={
+          <button
+            type="button"
+            disabled={!transportEnabled || syncing}
+            onClick={() => void triggerSync()}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-white shadow-xs transition disabled:cursor-not-allowed disabled:opacity-60 ${
+              summary.key === 'error' || summary.key === 'cloud_refresh_failed'
+                ? 'bg-rose-600 hover:bg-rose-700'
+                : 'bg-sari-700 hover:bg-sari-800'
+            }`}
+          >
+            <RefreshCw size={17} className={syncing ? 'animate-spin' : ''} />
+            <span>{primaryButtonLabel}</span>
+          </button>
+        }
+      />
+
+      {!transportEnabled && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">Local-only mode is active. No cloud requests are made, and data in this browser is not synchronized with your phone or other devices.</p>}
+
+      {checkFeedback && (
+        <p
+          role="status"
+          className={`mb-4 rounded-xl px-4 py-3 text-sm font-semibold ${
+            checkFeedback.tone === 'success'
+              ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
+              : checkFeedback.tone === 'error'
+                ? 'border border-rose-200 bg-rose-50 text-rose-800'
+                : 'border border-slate-200 bg-slate-50 text-slate-700'
+          }`}
+        >
+          {checkFeedback.text}
+        </p>
+      )}
+
+      {/* Main Status Card */}
+      <section className={`rounded-2xl border p-5 shadow-2xs ${toneConfig.card}`}>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-3.5">
+            <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${toneConfig.iconWrap}`}>
+              <StatusIcon size={22} className={toneConfig.spin ? 'animate-spin' : ''} />
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className={`text-lg font-black ${toneConfig.title}`}>{summary.headline}</h2>
+                {summary.errorPhase && (
+                  <span className="rounded-full bg-white/80 px-2.5 py-0.5 text-[11px] font-bold text-rose-700">
+                    Phase: {formatPhaseLabel(summary.errorPhase)}
+                  </span>
+                )}
+              </div>
+              <p className={`mt-1 text-sm ${toneConfig.sub}`}>{summary.subtitle}</p>
+              {summary.errorGuide?.action && (
+                <p className="mt-2 text-xs font-semibold text-rose-900/90">{summary.errorGuide.action}</p>
+              )}
+              {settingsConflict && (
+                <Link
+                  to="/settings"
+                  className="mt-2 inline-flex items-center rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-rose-700 shadow-2xs hover:bg-rose-50"
+                >
+                  Resolve settings conflict in Settings →
+                </Link>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Status Indicators Grid */}
+        <div className="mt-5 grid gap-3 border-t border-black/5 pt-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl bg-white/90 p-3">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <Wifi size={13} /> Cloud connection
+            </div>
+            <p className="mt-1 text-sm font-black text-slate-900">
+              {!transportEnabled ? 'Disabled' : online ? 'Connected' : 'Offline'}
+            </p>
+          </div>
+          <div className="rounded-xl bg-white/90 p-3">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <Clock size={13} /> Last successful sync
+            </div>
+            <p className="mt-1 text-xs font-bold text-slate-800">{formatTimestamp(diagnostics?.lastSyncedAt)}</p>
+          </div>
+          <div className="rounded-xl bg-white/90 p-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Pending changes</p>
+            <p className="mt-1 text-sm font-black text-slate-900">
+              {pendingSales} sale{pendingSales === 1 ? '' : 's'}
+              {pendingSettings ? ' + settings' : ''}
+            </p>
+          </div>
+          <div className="rounded-xl bg-white/90 p-3">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <ShieldCheck size={13} /> Failed / conflicts
+            </div>
+            <p className={`mt-1 text-sm font-black ${failedOps > 0 || settingsConflict ? 'text-rose-700' : 'text-slate-900'}`}>
+              {failedOps + (settingsConflict ? 1 : 0)}
+            </p>
+          </div>
+        </div>
+
+        {/* Technical Diagnostics Toggle */}
+        <div className="mt-4 border-t border-black/5 pt-3">
+          <button
+            type="button"
+            onClick={() => setShowDiagnostics((open) => !open)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900"
+          >
+            <ChevronDown size={15} className={`transition ${showDiagnostics ? 'rotate-180' : ''}`} />
+            <span>{showDiagnostics ? 'Hide diagnostic details' : 'View diagnostic details'}</span>
+          </button>
+
+          {showDiagnostics && (
+            <div className="mt-3 space-y-3 rounded-xl bg-white/95 p-4 text-xs">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <PhasePill label="Upload queue" status={diagnostics?.phases?.upload || (pendingSales > 0 ? 'pending' : 'idle')} />
+                <PhasePill label="Cloud snapshot" status={diagnostics?.phases?.download || 'idle'} />
+                <PhasePill label="Reconciliation" status={diagnostics?.phases?.reconcile || 'idle'} />
+                <PhasePill label="Store settings" status={pendingSettings ? 'pending' : settingsConflict ? 'conflict' : (diagnostics?.phases?.settings || 'idle')} />
+              </div>
+              <div className="grid gap-2 text-slate-600 sm:grid-cols-3">
+                <p><strong className="text-slate-800">Last attempt:</strong> {formatTimestamp(diagnostics?.lastAttemptAt)}</p>
+                <p><strong className="text-slate-800">Diagnostic code:</strong> {summary.errorCode || 'None'}</p>
+                <p><strong className="text-slate-800">Store ID:</strong> {user?.storeId?.slice(0, 8) || '—'}…</p>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {storeRole === 'owner' && transportEnabled && (
+        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-black uppercase tracking-wider text-slate-700">Local MySQL Mirror Sync</h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Scoped one-way cloud-to-local MySQL mirror clients. Online checkout works normally even when the local MySQL worker is offline.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                value={mirrorLabel}
+                onChange={(e) => setMirrorLabel(e.target.value)}
+                maxLength={120}
+                placeholder="Worker label"
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700"
+              />
+              <button
+                type="button"
+                disabled={mirrorBusy || !online}
+                onClick={handleIssueMirrorClient}
+                className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {mirrorBusy ? 'Working…' : 'Issue sync client'}
+              </button>
+            </div>
+          </div>
+
+          {mirrorError && <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{mirrorError}</p>}
+
+          {issuedToken?.token && (
+            <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+              <p className="font-bold">Save this scoped sync token now (shown once):</p>
+              <p className="mt-1 break-all font-mono text-[11px]">{issuedToken.token}</p>
+            </div>
+          )}
+
+          <div className="mt-4 space-y-2">
+            {mirrorClients.map((clientRow) => {
+              const isRevoked = Boolean(clientRow.revoked_at)
+              const lastSeenMs = clientRow.last_seen_at ? Date.parse(clientRow.last_seen_at) : 0
+              const stale = !lastSeenMs || Date.now() - lastSeenMs > 5 * 60 * 1000
+              return (
+                <div key={clientRow.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs">
+                  <div>
+                    <p className="font-bold text-slate-800">{clientRow.label}</p>
+                    <p className="text-slate-500">
+                      Checkpoint seq #{clientRow.last_checkpoint_seq ?? 0} · Last seen: {clientRow.last_seen_at ? formatTimestamp(clientRow.last_seen_at) : 'Never polled'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${isRevoked ? 'bg-rose-100 text-rose-700' : stale ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'}`}>
+                      {isRevoked ? 'Revoked' : stale ? 'Offline / Awaiting poll' : 'Worker polling'}
+                    </span>
+                    {!isRevoked && (
+                      <button
+                        type="button"
+                        disabled={mirrorBusy}
+                        onClick={() => handleRevokeMirrorClient(clientRow.id)}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-rose-50 hover:text-rose-700"
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+            {mirrorClients.length === 0 && (
+              <p className="rounded-xl border border-dashed border-slate-200 py-4 text-center text-xs text-slate-500">
+                No local MySQL mirror clients registered for this store yet.
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Queue & Reconciliation Items (shown only when present or when non-empty) */}
+      <section className="mt-6">
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="text-sm font-black uppercase tracking-wider text-slate-500">
+            Synchronization queue ({queue.length})
+          </h3>
+        </div>
+        <div className="space-y-3">
+          {queue.map((item) => (
+            <article key={item.operationId} className="rounded-2xl border border-slate-200 bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-slate-900">Operation {item.operationId || 'unidentified'}</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Sale {item.saleId || 'unidentified'} · Created {item.createdAt ? formatTimestamp(item.createdAt) : 'unknown'}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Attempts {item.attempts} · Error class {item.lastErrorClass || 'none'} · Review required: {item.manualReviewRequired ? 'yes' : 'no'}
+                  </p>
+                </div>
+                <span className={`rounded-full px-3 py-1 text-xs font-bold ${item.status === 'SYNCED' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                  {item.status}
+                </span>
+              </div>
+              {item.lastErrorCode && <p className="mt-2 text-xs font-semibold text-rose-700">Review code: {item.lastErrorCode}</p>}
+              {item.manualReviewRequired && (
+                <>
+                  <div className="mt-3 space-y-2">
+                    {(notes[item.operationId] || []).map((note) => (
+                      <p key={note.id} className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600">
+                        {note.note} · {formatTimestamp(note.createdAt)}
+                      </p>
+                    ))}
+                  </div>
+                  <div className="mt-3 flex gap-2">
+                    <input
+                      value={noteDrafts[item.operationId] || ''}
+                      onChange={(event) => setNoteDrafts((current) => ({ ...current, [item.operationId]: event.target.value }))}
+                      maxLength={1000}
+                      placeholder="Add a local review note"
+                      className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                    />
+                    <button onClick={() => void saveNote(item.operationId)} className="rounded-lg bg-slate-700 px-3 py-2 text-xs font-bold text-white">
+                      Save note
+                    </button>
+                  </div>
+                </>
+              )}
+            </article>
+          ))}
+          {!queue.length && (
+            <p className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center text-sm text-slate-500">
+              No local sales waiting in the synchronization queue.
+            </p>
+          )}
+        </div>
+      </section>
+    </Container>
+  )
+}

@@ -1,0 +1,205 @@
+import { db } from '../database/localDb'
+import { getLocalScope, belongsToScope, createSecureUuid } from '../database/localScope'
+import { cachedDevice, isUuid } from '../database/deviceIdentity'
+import { assertDevice } from './deviceAuthorization'
+import { visibleProduct, visibleSale } from '../database/cachePermissions'
+import { decimalPesos as amount, pesoCentavos, validateSaleMoney } from './syncMoney'
+
+const failure = code => Object.assign(new Error(code), { code })
+function rpcFailure(error) {
+  const message = String(error?.message || '')
+  for (const code of ['STOCK_VERSION_CONFLICT', 'STOCK_CONFLICT', 'PRICE_CONFLICT', 'EXPIRY_OR_LOT_CONFLICT', 'UNIT_MAPPING_CONFLICT', 'DUPLICATE_GCASH_REFERENCE']) if (message.includes(code)) return failure(code)
+  if (/payload.*changed|different content|reused/i.test(message)) return failure('OPERATION_PAYLOAD_CONFLICT')
+  if (/device/i.test(message)) return failure('DEVICE_REVOKED')
+  if (error?.code === '42501') return failure('STORE_ACCESS_DENIED')
+  if ([401, 403].includes(error?.status) || /^PGRST30/.test(error?.code || '')) return failure('AUTH_REQUIRED')
+  if (error?.code === '23505' && /gcash|reference/i.test(message)) return failure('DUPLICATE_GCASH_REFERENCE')
+  if (error?.code === '22023' || error?.code === '23505') return failure('INVALID_PAYLOAD')
+  return failure('UNKNOWN_OUTCOME')
+}
+
+async function prepare(event, user) {
+  const scope = getLocalScope(user)
+  return db.transaction('rw', db.pendingSync, db.storeProducts, async () => {
+    const stored = await db.pendingSync.get(event.id)
+    if (!belongsToScope(stored, scope) || stored.operationId !== event.operationId || stored.deviceId !== event.deviceId || JSON.stringify(stored.payload) !== JSON.stringify(event.payload)) throw failure('STORE_SCOPE_MISMATCH')
+    const source = JSON.stringify(event.payload)
+    if (stored.hostedRequest) {
+      const prior = stored.hostedRequest
+      if (prior.source !== source || prior.storeId !== scope.storeId || prior.actorId !== scope.userId || prior.deviceId !== event.deviceId || prior.operationId !== event.operationId) throw failure('OPERATION_PAYLOAD_CONFLICT')
+      if (prior.version === 2) {
+        validateSaleMoney(event.payload)
+        const items = event.payload.items.map(line => {
+          const mappings = prior.lineMap?.filter(mapping => mapping.productId === line.productId && mapping.unitId === line.unitId) || []
+          const mapping = mappings[0]
+          if (mappings.length !== 1 || !isUuid(mapping.serverUnitId) || !isUuid(mapping.serverVariantId) || mapping.factor !== line.conversionFactor) throw failure('OPERATION_PAYLOAD_CONFLICT')
+          return { unit_id: mapping.serverUnitId, expected_variant_id: mapping.serverVariantId, expected_factor: String(mapping.factor), quantity: line.quantity, expected_price: amount(line.unitPriceCentavos) }
+        })
+        const gcashFields = event.payload.paymentMethod === 'gcash'
+          ? {
+              reference: event.payload.gcashReference,
+              confirmed: true,
+              ...(event.payload.gcashSenderName ? { sender_name: event.payload.gcashSenderName } : {}),
+              ...(event.payload.gcashReceiptAt ? { receipt_at: event.payload.gcashReceiptAt } : {}),
+            }
+          : {}
+        const expected = { items, payment_method: event.payload.paymentMethod || 'cash', ...gcashFields, discount: amount(event.payload.discountCentavos), tendered: amount(event.payload.amountReceivedCentavos), occurred_at: event.payload.createdAt }
+        if (JSON.stringify(expected) !== JSON.stringify(prior.payload)) throw failure('OPERATION_PAYLOAD_CONFLICT')
+      }
+      return prior
+    }
+    const sale = event.payload
+    if (sale.storeId !== scope.storeId || sale.userId !== scope.userId || !isUuid(event.operationId) || !isUuid(event.deviceId) || !Number.isFinite(Date.parse(sale.createdAt)) || !['cash', 'gcash'].includes(sale.paymentMethod)) throw failure('INVALID_PAYLOAD')
+    if (sale.paymentMethod === 'gcash' && !String(sale.gcashReference || '').trim()) throw failure('INVALID_PAYLOAD')
+    if (!Array.isArray(sale.items) || !sale.items.length || sale.items.length > 200) throw failure('INVALID_PAYLOAD')
+    const lineMap = []
+    const items = []
+    for (const line of sale.items) {
+      const products = await db.storeProducts.where('storeId').equals(scope.storeId).toArray()
+      const product = products.find(candidate => candidate.id === line.productId)
+      const units = product?.units?.filter(candidate => candidate.id === line.unitId) || []
+      const unit = units[0]
+      const serverUnitId = unit?.serverUnitId
+      const serverVariantId = product?.serverVariantId
+      if (units.length !== 1 || !isUuid(serverVariantId) || !isUuid(serverUnitId) || unit.serverVariantId !== serverVariantId || unit.factor !== line.conversionFactor || !Number.isFinite(unit.factor) || unit.factor <= 0
+        || products.filter(candidate => candidate.serverVariantId === serverVariantId).length !== 1
+        || products.flatMap(candidate => candidate.units || []).filter(candidate => candidate.serverUnitId === serverUnitId).length !== 1
+        || !Number.isFinite(line.quantity) || line.quantity <= 0 || Math.abs(line.quantity * 1000 - Math.round(line.quantity * 1000)) > 1e-7) throw failure('UNMAPPED_PRODUCT_UNIT')
+      items.push({ unit_id: serverUnitId, expected_variant_id: serverVariantId, expected_factor: String(unit.factor), quantity: line.quantity, expected_price: amount(line.unitPriceCentavos) })
+      if (!lineMap.some(mapping => mapping.productId === line.productId && mapping.unitId === line.unitId)) lineMap.push({ productId: line.productId, serverVariantId, unitId: line.unitId, serverUnitId, factor: unit.factor })
+    }
+    validateSaleMoney(sale)
+    const gcashPayloadFields = sale.paymentMethod === 'gcash'
+      ? {
+          reference: sale.gcashReference,
+          confirmed: true,
+          ...(sale.gcashSenderName ? { sender_name: sale.gcashSenderName } : {}),
+          ...(sale.gcashReceiptAt ? { receipt_at: sale.gcashReceiptAt } : {}),
+        }
+      : {}
+    const prepared = { version: 2, source, storeId: scope.storeId, actorId: scope.userId, deviceId: event.deviceId, operationId: event.operationId, lineMap,
+      payload: { items, payment_method: sale.paymentMethod, ...gcashPayloadFields, discount: amount(sale.discountCentavos), tendered: amount(sale.amountReceivedCentavos), occurred_at: sale.createdAt } }
+    await db.pendingSync.put({ ...stored, hostedRequest: prepared })
+    return prepared
+  })
+}
+
+function normalizedSale(sale, event) {
+  if (!event) return sale
+  const original = event.payload
+  for (const field of ['subtotalCentavos', 'discountCentavos', 'totalCentavos', 'paymentMethod', 'amountReceivedCentavos', 'changeCentavos']) if (sale[field] !== original[field]) throw failure('SALE_EVIDENCE_CONFLICT')
+  const expected = new Map()
+  for (const item of original.items) {
+    const mapping = event.hostedRequest?.lineMap?.find(line => line.unitId === item.unitId && line.productId === item.productId)
+    const unitId = mapping?.serverUnitId || item.unitId
+    const variantId = mapping?.serverVariantId || item.productId
+    const factor = mapping?.factor ?? item.conversionFactor ?? 1
+    if (!isUuid(unitId)) throw failure('UNMAPPED_PRODUCT_UNIT')
+    const prior = expected.get(unitId)
+    if (prior && prior.price !== item.unitPriceCentavos) throw failure('SALE_EVIDENCE_CONFLICT')
+    if (!factor) throw failure('SALE_EVIDENCE_CONFLICT')
+    expected.set(unitId, { quantity: (prior?.quantity || 0) + Math.round(item.quantity * 1000), price: item.unitPriceCentavos, variant: variantId, factor })
+  }
+  if (sale.items.length !== expected.size) throw failure('SALE_EVIDENCE_CONFLICT')
+  for (const item of sale.items) {
+    const expectedItem = expected.get(item.unitId)
+    if (!expectedItem || expectedItem.quantity !== Math.round(item.quantity * 1000) || expectedItem.price !== item.unitPriceCentavos || expectedItem.variant !== item.productId || expectedItem.factor !== item.conversionFactor) throw failure('SALE_EVIDENCE_CONFLICT')
+  }
+  return { ...sale, items: original.items }
+}
+
+// Detached factory: no default Supabase client, no environment credentials, no
+// application registration. Each request pins an isolated authenticated client.
+export function createHostedSyncAdapter({ enabled = false, clientFactory, getSession, getActiveUser, clock = () => new Date(), pageSize = 100 } = {}) {
+  function current(user) {
+    if (!enabled) throw failure('TRANSPORT_DISABLED')
+    const active = getActiveUser?.()
+    if (!active || active.id !== user.id || active.storeId !== user.storeId || active.storeRole !== user.storeRole) throw failure('STORE_SCOPE_MISMATCH')
+  }
+  async function context(user, deviceId) {
+    current(user)
+    const session = await getSession()
+    if (!session?.accessToken || session.userId !== user.id) throw failure('AUTH_REQUIRED')
+    const client = await clientFactory({ accessToken: session.accessToken })
+    const { data, error } = await client.auth.getUser()
+    if (error || data?.user?.id !== user.id) throw failure('AUTH_REQUIRED')
+    current(user)
+    await assertDevice({ user, deviceId, client, allowHosted: true })
+    current(user)
+    return client
+  }
+  async function call(client, name, args, user) {
+    current(user)
+    let result
+    try { result = await client.rpc(name, args) } catch { throw failure('UNKNOWN_OUTCOME') }
+    // A response may have committed even though its browser scope disappeared.
+    try { current(user) } catch (error) { throw ['complete_sale', 'get_store_operation_result'].includes(name) ? failure('UNKNOWN_OUTCOME') : error }
+    if (result?.error) throw rpcFailure(result.error)
+    return result.data
+  }
+  function acknowledgement(data, event, acknowledgedAt = clock().toISOString()) {
+    try {
+      if (!data || Array.isArray(data) || Object.keys(data).some(key => !['status', 'sale_id', 'receipt_number', 'total'].includes(key)) || data.status !== 'applied' || !isUuid(data.sale_id) || data.receipt_number !== `R-${data.sale_id}` || !Number.isFinite(Date.parse(acknowledgedAt))) throw failure('INVALID_ACKNOWLEDGEMENT')
+      const totalCentavos = pesoCentavos(data.total)
+      if (totalCentavos !== event.payload.totalCentavos) throw failure('INVALID_ACKNOWLEDGEMENT')
+      return { status: 'accepted', operationId: event.operationId, serverSaleId: data.sale_id, receiptNumber: data.receipt_number, acknowledgedAt, totalCentavos }
+    } catch { throw failure('INVALID_ACKNOWLEDGEMENT') }
+  }
+  async function operation({ user, event }, reconcile) {
+    const actor = { ...user }
+    const client = await context(actor, event.deviceId)
+    const prepared = await prepare(event, actor)
+    if (!reconcile && prepared.version !== 2) throw failure('UNMAPPED_PRODUCT_UNIT')
+    current(actor)
+    const args = { target_store: actor.storeId, device: event.deviceId, operation: event.operationId, payload: prepared.payload }
+    const result = await call(client, reconcile ? 'get_store_operation_result' : 'complete_sale', args, actor)
+    if (!reconcile) return acknowledgement(result, event)
+    if (result?.status === 'not_found') {
+      if (Object.keys(result).length !== 1) throw failure('INVALID_ACKNOWLEDGEMENT')
+      return { status: 'not_found' }
+    }
+    if (result?.status !== 'applied') return { status: 'unknown' }
+    if (typeof result.applied_at !== 'string' || !Number.isFinite(Date.parse(result.applied_at)) || Object.keys(result).some(key => !['status', 'result', 'applied_at'].includes(key))) throw failure('INVALID_ACKNOWLEDGEMENT')
+    return acknowledgement(result.result, event, result.applied_at)
+  }
+  async function downloadStoreUpdates({ user }) {
+    const actor = { ...user }
+    const deviceId = cachedDevice(actor)?.deviceId
+    const client = await context(actor, deviceId)
+    const snapshotId = await call(client, 'begin_store_sync_snapshot', { target_store: actor.storeId, device: deviceId, request_id: createSecureUuid() }, actor)
+    if (!isUuid(snapshotId) || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) throw failure('INVALID_SNAPSHOT')
+    const result = { products: [], transactions: [], appliedOperationIds: [] }
+    for (const section of Object.keys(result)) {
+      let offset = 0
+      for (let pages = 0; ; pages++) {
+        if (pages >= 10000) throw failure('INVALID_SNAPSHOT')
+        const page = await call(client, 'read_store_sync_snapshot', { target_store: actor.storeId, device: deviceId, snapshot_id: snapshotId, section, page_offset: offset, page_size: pageSize }, actor)
+        if (page?.snapshotId !== snapshotId || page.storeId !== actor.storeId || page.section !== section || page.offset !== offset || !Array.isArray(page.rows) || page.rows.length > pageSize) throw failure('INVALID_SNAPSHOT')
+        result[section].push(...page.rows)
+        if (page.nextOffset === null) break
+        if (!Number.isInteger(page.nextOffset) || page.nextOffset !== offset + pageSize || page.rows.length !== pageSize) throw failure('INVALID_SNAPSHOT')
+        offset = page.nextOffset
+      }
+    }
+    const events = await db.pendingSync.where('storeId').equals(actor.storeId).toArray()
+    const localProducts = await db.storeProducts.where('storeId').equals(actor.storeId).toArray()
+    result.products = result.products.map(product => {
+      const matches = localProducts.filter(local => local.id === product.id || local.serverVariantId === product.id)
+      if (matches.length > 1) throw failure('PRODUCT_IDENTITY_CONFLICT')
+      const local = matches[0]
+      if (product.units?.some(unit => (local?.units || []).filter(candidate => candidate.id === unit.id || candidate.serverUnitId === unit.id).length > 1)) throw failure('PRODUCT_IDENTITY_CONFLICT')
+      return visibleProduct({ ...product, id: local?.id || product.id, serverVariantId: product.id,
+        defaultUnitId: local?.units?.find(unit => unit.serverUnitId === product.defaultUnitId)?.id || product.defaultUnitId,
+        barcodes: product.barcodes?.map(binding => ({ ...binding, unitId: local?.units?.find(unit => unit.serverUnitId === binding.unitId)?.id || binding.unitId })),
+        units: product.units?.map(unit => ({ ...unit, serverUnitId: unit.id, serverVariantId: product.id, id: local?.units?.find(candidate => candidate.id === unit.id || candidate.serverUnitId === unit.id)?.id || unit.id })) }, actor.storeRole)
+    })
+    result.transactions = result.transactions.map(sale => {
+      const permitted = visibleSale(normalizedSale(sale, events.find(event => event.operationId === sale.operationId)), getLocalScope(actor))
+      if (!permitted) throw failure('SALE_ACCESS_DENIED')
+      return permitted
+    })
+    current(actor)
+    return result
+  }
+  return Object.freeze({ uploadSale: args => operation(args, false), reconcileOperation: args => operation(args, true), downloadStoreUpdates })
+}

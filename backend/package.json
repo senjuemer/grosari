@@ -1,0 +1,33 @@
+{
+  "name": "grosari-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js",
+    "create-admin": "node scripts/create-admin.js",
+    "mirror:setup": "node scripts/setup-mysql-mirror.mjs",
+    "mirror:worker": "node src/mysqlMirrorWorker/cli.js worker",
+    "mirror:once": "node src/mysqlMirrorWorker/cli.js once",
+    "mirror:status": "node src/mysqlMirrorWorker/cli.js status",
+    "mirror:reconcile": "node src/mysqlMirrorWorker/cli.js reconcile",
+    "mirror:retry-failed": "node src/mysqlMirrorWorker/cli.js retry-failed",
+    "test": "node --import ./test/testEnvSetup.js --test"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.119.0",
+    "bcryptjs": "^2.4.3",
+    "compression": "^1.8.2",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "jose": "^6.2.17",
+    "jsonwebtoken": "^9.0.2",
+    "mysql2": "^3.12.0",
+    "nodemailer": "10.6.1",
+    "pg": "8.23.1"
+  }
+}

@@ -1,0 +1,45 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* { box-sizing: border-box; }
+html { overflow-x: hidden; background: #f8fafc; }
+body { margin: 0; min-width: 0; min-height: 100vh; overflow-x: hidden; color: #0f172a; -webkit-tap-highlight-color: transparent; }
+button, input, select { font: inherit; }
+button { touch-action: manipulation; }
+.scrollbar-hide::-webkit-scrollbar { display: none; }
+.scrollbar-hide { scrollbar-width: none; }
+
+.receipt {
+  width: var(--receipt-width);
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 4mm 4mm;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+.receipt[data-paper-width="58"] {
+  padding: 3.5mm 3.5mm;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.receipt-logo { display: block; width: 54mm; max-width: 100%; height: auto; margin: 0 auto 2mm; object-fit: contain; }
+.receipt-brand { margin-bottom: 2mm; font-size: 18px; }
+.receipt-row { display: flex; justify-content: space-between; gap: 3mm; align-items: baseline; }
+.receipt-row > :first-child { min-width: 0; flex: 1 1 auto; }
+.receipt-row > :last-child { flex-shrink: 0; white-space: nowrap; text-align: right; }
+.receipt-item, .receipt-totals, .receipt header, .receipt footer { break-inside: avoid; }
+
+@media print {
+  /* The driver selects roll size; reserve 3mm on each paper edge plus internal receipt padding. */
+  @page { size: auto; margin: 3mm; }
+  html, body { background: white !important; min-width: 0; height: auto; min-height: 0; overflow: visible; }
+  body:has(> .receipt-overlay) > :not(.receipt-overlay) { display: none !important; }
+  .receipt-overlay { position: static !important; overflow: visible !important; padding: 0 !important; background: white !important; }
+  .receipt-dialog { margin: 0 !important; max-width: none !important; }
+  #receipt { margin: 0 auto; box-shadow: none; }
+  #receipt, #receipt * { color: black !important; background: transparent !important; text-shadow: none !important; }
+  .no-print { display: none !important; }
+}

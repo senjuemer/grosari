@@ -1,0 +1,250 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  AlertTriangle,
+  Bell,
+  CheckCheck,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  LogOut,
+  PackageX,
+  RefreshCw,
+  Settings,
+  ShoppingBag,
+  Trash2,
+  UserRound,
+  X,
+} from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../../context/AuthContext'
+import { useStoreProfile } from '../../services/storeProfile'
+import { useUserProfile } from '../../services/avatarStorage'
+import { formatFullName } from '../../utils/name'
+import { formatManilaDateTime } from '../../utils/businessDateTime'
+import {
+  clearAllNotifications,
+  dismissNotification,
+  getNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from '../../services/notifications'
+
+function formatRelativeTime(iso) {
+  if (!iso) return ''
+  const diffMs = Date.now() - Date.parse(iso)
+  if (!Number.isFinite(diffMs) || diffMs < 60000) return 'Just now'
+  const mins = Math.floor(diffMs / 60000)
+  if (mins < 60) return `${mins}m ago`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 24) return `${hrs}h ago`
+  return new Date(iso).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })
+}
+
+function notificationStyle(type, severity) {
+  if (type === 'out_of_stock' || severity === 'critical') {
+    return { Icon: PackageX, tone: 'bg-rose-50 text-rose-700 border-rose-200' }
+  }
+  if (type === 'low_stock' || severity === 'warning') {
+    return { Icon: AlertTriangle, tone: 'bg-amber-50 text-amber-700 border-amber-200' }
+  }
+  if (type === 'sale_completed') {
+    return { Icon: ShoppingBag, tone: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+  }
+  if (severity === 'success' || type === 'restocked') {
+    return { Icon: CheckCircle2, tone: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+  }
+  return { Icon: Bell, tone: 'bg-slate-50 text-slate-700 border-slate-200' }
+}
+
+function BusinessClock() {
+  const [now, setNow] = useState(() => new Date())
+
+  useEffect(() => {
+    const interval = setInterval(() => setNow(new Date()), 1000)
+    return () => clearInterval(interval)
+  }, [])
+
+  const formatted = formatManilaDateTime(now)
+  return (
+    <div role="group" aria-label="Philippine date and time" className="shrink-0 text-right leading-tight">
+      <time dateTime={formatted.iso} className="block text-[10px] font-semibold text-slate-700 sm:text-xs">
+        <span className="sm:hidden">{formatted.shortDate}</span>
+        <span className="hidden sm:inline">{formatted.date}</span>
+      </time>
+      <time dateTime={formatted.iso} className="mt-1 block whitespace-nowrap text-[10px] text-slate-500 sm:text-xs">
+        {formatted.time}
+      </time>
+    </div>
+  )
+}
+
+export default function Header({
+  pending,
+  syncState,
+  syncEnabled = true,
+  onSyncNow,
+  title,
+}) {
+  const navigate = useNavigate()
+  const { user, logout } = useAuth()
+  const storeProfile = useStoreProfile(user)
+  const userProfile = useUserProfile(user)
+  const [panel, setPanel] = useState(null)
+  const [logoutError, setLogoutError] = useState('')
+  const [notifications, setNotifications] = useState([])
+
+  const loadNotifications = useCallback(async () => {
+    if (!user?.id || !user?.storeId) {
+      setNotifications([])
+      return
+    }
+    try {
+      const rows = await getNotifications(user, { limit: 40 })
+      setNotifications(rows)
+    } catch {
+      setNotifications([])
+    }
+  }, [user])
+
+  useEffect(() => {
+    void loadNotifications()
+  }, [loadNotifications])
+
+  useEffect(() => {
+    const onUpdated = () => { void loadNotifications() }
+    window.addEventListener('grosari:notifications-updated', onUpdated)
+    window.addEventListener('grosari:sync-completed', onUpdated)
+    return () => {
+      window.removeEventListener('grosari:notifications-updated', onUpdated)
+      window.removeEventListener('grosari:sync-completed', onUpdated)
+    }
+  }, [loadNotifications])
+
+  const unreadCount = notifications.filter((item) => !item.read).length
+  const totalBadgeCount = unreadCount + (syncEnabled && pending > 0 ? 1 : 0)
+
+  async function handleOpenNotification(item) {
+    if (!item.read) {
+      await markNotificationRead(user, item.id).catch(() => {})
+    }
+    setPanel(null)
+    if (item.route) navigate(item.route)
+  }
+
+  async function handleMarkAllRead() {
+    await markAllNotificationsRead(user).catch(() => {})
+  }
+
+  async function handleDismiss(event, id) {
+    event.stopPropagation()
+    await dismissNotification(user, id).catch(() => {})
+  }
+
+  async function handleClearAll() {
+    await clearAllNotifications(user).catch(() => {})
+  }
+
+  async function handleLogout() {
+    setLogoutError('')
+    try {
+      await logout()
+      navigate('/login', { replace: true })
+    } catch (error) {
+      setLogoutError(error.message)
+    }
+  }
+
+  const initials = userProfile?.initials || (formatFullName(user) || user?.email || 'U').slice(0, 2).toUpperCase()
+  const profileDisplayName = userProfile?.displayName || formatFullName(user) || user?.mobileNumber || user?.email || 'User'
+  return <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+    <div className="flex h-[100px] items-center gap-2 px-3 lg:h-[104px] lg:px-8">
+      <div className="flex min-w-0 flex-1 items-center lg:hidden">
+        <img src="/grosari-logo.png" className="h-14 max-w-[120px] sm:max-w-[150px] shrink-0 object-contain" alt="Grosari POS"/>
+      </div>
+      <div className="hidden min-w-0 flex-1 items-center gap-4 lg:flex">
+        <span className="max-w-52 truncate text-sm text-slate-400">{storeProfile?.storeName || user?.storeName || 'Workspace'}</span>
+        <ChevronRight size={16} className="text-slate-400"/>
+        <span className="text-sm font-semibold text-slate-800">{title}</span>
+      </div>
+      <div className="flex items-center gap-1.5 sm:gap-2">
+        {syncEnabled && onSyncNow && (
+          <button
+            type="button"
+            onClick={onSyncNow}
+            title="Synchronize now"
+            aria-label="Synchronize now"
+            className="rounded-lg p-1.5 text-sari-600 hover:bg-sari-50"
+          >
+            <RefreshCw size={15} className={syncState === 'syncing' ? 'animate-spin' : ''}/>
+          </button>
+        )}
+        {syncEnabled && <button
+          onClick={() => navigate('/sync')}
+          aria-label="Open synchronization center"
+          className="text-xs font-bold text-slate-500 hover:text-sari-700 hidden sm:inline"
+        >
+          Queue
+        </button>}
+      </div>
+      <div className="hidden h-8 w-px bg-slate-200 lg:block"/>
+      {Array.isArray(user?.memberships) && user.memberships.length > 1 && <button onClick={() => navigate('/stores')} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Switch store</button>}
+      <BusinessClock />
+      <button onClick={() => setPanel(panel === 'notifications' ? null : 'notifications')} className="relative rounded-xl p-2.5 text-slate-500 hover:bg-slate-50" aria-label={`Notifications (${totalBadgeCount} unread)`}><Bell size={21}/>{totalBadgeCount > 0 && <span className="absolute right-1.5 top-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-rose-600 px-1 text-[10px] font-black text-white">{totalBadgeCount > 9 ? '9+' : totalBadgeCount}</span>}</button>
+      <button onClick={() => setPanel(panel === 'profile' ? null : 'profile')} aria-label={`Profile: ${user?.email || profileDisplayName}`} aria-expanded={panel === 'profile'} className="flex items-center gap-2 rounded-xl p-1.5 text-left hover:bg-slate-50">{userProfile?.avatarUrl ? <img src={userProfile.avatarUrl} alt={profileDisplayName} className="h-10 w-10 rounded-full border-4 border-slate-50 object-cover"/> : <span className="grid h-10 w-10 place-items-center rounded-full border-4 border-slate-50 bg-sari-50 text-xs font-bold text-sari-800">{initials}</span>}<span className="hidden lg:block"><span className="block max-w-44 truncate text-sm font-bold text-slate-900">{profileDisplayName}</span><span className="block text-[11px] capitalize text-slate-400">{user?.storeRole || user?.role}</span></span><ChevronDown size={16} className="hidden text-slate-400 lg:ml-1 lg:block"/></button>
+    </div>
+    {panel && <><button aria-label="Close menu" onClick={() => setPanel(null)} className="fixed inset-0 top-[100px] z-30 cursor-default bg-transparent lg:top-[104px]"/><div className={`absolute right-3 top-[92px] z-40 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl lg:right-8 lg:top-[94px] ${panel === 'notifications' ? 'w-[calc(100vw-1.5rem)] max-w-sm' : 'w-72'}`}>{panel === 'notifications' ? <>
+      <div className="flex items-center justify-between border-b border-slate-100 px-2 pb-2">
+        <div>
+          <p className="font-bold text-slate-900">Notifications</p>
+          <p className="text-[11px] text-slate-400">{unreadCount} unread alert{unreadCount === 1 ? '' : 's'}</p>
+        </div>
+        <div className="flex items-center gap-1">
+          {unreadCount > 0 && (
+            <button type="button" onClick={handleMarkAllRead} className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold text-sari-700 hover:bg-sari-50" title="Mark all as read">
+              <CheckCheck size={14}/>Mark read
+            </button>
+          )}
+          {notifications.length > 0 && (
+            <button
+              type="button"
+              onClick={handleClearAll}
+              aria-label="Clear notifications"
+              title="Clear all notifications"
+              className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold text-rose-600 hover:bg-rose-50"
+            >
+              <Trash2 size={13}/>Clear
+            </button>
+          )}
+          <button onClick={() => setPanel(null)} aria-label="Close notifications" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"><X size={16}/></button>
+        </div>
+      </div>
+      <div className="mt-2 max-h-[60dvh] space-y-2 overflow-y-auto pr-0.5">
+        {syncEnabled && pending > 0 && (
+          <button onClick={() => { navigate('/sync'); setPanel(null) }} className="w-full rounded-xl border border-amber-200 bg-amber-50 p-3 text-left transition hover:bg-amber-100/70">
+            <p className="text-xs font-extrabold text-amber-900">{pending} sale{pending === 1 ? '' : 's'} pending sync</p>
+            <p className="mt-0.5 text-[11px] text-amber-700">Review or retry offline queue in Sync Center.</p>
+          </button>
+        )}
+        {notifications.map((item) => {
+          const { Icon, tone } = notificationStyle(item.type, item.severity)
+          return (
+            <div key={item.id} className={`group relative flex items-start gap-2.5 rounded-xl border p-2.5 transition ${item.read ? 'border-slate-100 bg-white opacity-75' : 'border-slate-200 bg-slate-50/70 shadow-xs'}`}>
+              <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg border ${tone}`}><Icon size={15}/></span>
+              <button type="button" onClick={() => handleOpenNotification(item)} className="min-w-0 flex-1 text-left">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="truncate text-xs font-bold text-slate-900">{item.title}</p>
+                  <span className="shrink-0 text-[10px] text-slate-400">{formatRelativeTime(item.createdAt)}</span>
+                </div>
+                <p className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-slate-600">{item.message}</p>
+              </button>
+              <button type="button" onClick={(e) => handleDismiss(e, item.id)} aria-label={`Dismiss ${item.title}`} className="rounded-md p-1 text-slate-300 hover:bg-slate-100 hover:text-slate-600"><X size={13}/></button>
+            </div>
+          )
+        })}
+        {(!syncEnabled || pending === 0) && notifications.length === 0 && (
+          <p className="py-8 text-center text-xs text-slate-400">All caught up — no active store alerts.</p>
+        )}
+      </div>
+    </> : <div className="space-y-1">{logoutError && <p role="alert" className="px-3 py-2 text-xs text-rose-700">{logoutError}</p>}<button onClick={() => { navigate('/profile'); setPanel(null) }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-slate-50"><UserRound size={18}/>My Profile Settings</button>{user?.role === 'admin' && <button onClick={() => { navigate('/settings'); setPanel(null) }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-slate-50"><Settings size={18}/>Store settings</button>}<button onClick={() => { navigate('/customers'); setPanel(null) }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-slate-50"><UserRound size={18}/>Customer records</button><button onClick={handleLogout} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50"><LogOut size={18}/>Sign out</button></div>}</div></>}
+  </header>
+}

@@ -1,0 +1,141 @@
+import { useEffect, useState } from 'react'
+import { Camera, CheckCircle2, LoaderCircle, Save, Trash2, Upload, UserRound } from 'lucide-react'
+import { useAuth } from '../../context/AuthContext'
+import { deleteUserAvatar, uploadUserAvatar, useUserProfile } from '../../services/avatarStorage'
+import { updateLocalOwnerProfile } from '../../services/mobilePinAuth'
+import { formatPhMobileDisplay, isValidPhMobile } from '../../utils/phMobile'
+import { formatFullName, normalizeNamePart } from '../../utils/name'
+
+const fieldClass = 'mt-2 min-h-12 w-full rounded-xl border border-slate-200 px-4 text-sm font-normal outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100'
+
+export default function MyProfileSettings() {
+  const { user, updateOfflineUserProfile } = useAuth()
+  const profile = useUserProfile(user)
+  const [firstName, setFirstName] = useState(user?.firstName || '')
+  const [lastName, setLastName] = useState(user?.lastName || '')
+  const [mobileNumber, setMobileNumber] = useState(user?.mobileNumber || '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    setFirstName(user?.firstName || '')
+    setLastName(user?.lastName || '')
+    setMobileNumber(user?.mobileNumber || '')
+  }, [user?.firstName, user?.lastName, user?.mobileNumber])
+
+  async function handleSave(event) {
+    event.preventDefault()
+    setError('')
+    setNotice('')
+    if (!normalizeNamePart(firstName) || !normalizeNamePart(lastName)) {
+      return setError('Owner first and last names are required.')
+    }
+    if (!isValidPhMobile(mobileNumber)) return setError('Enter a valid Philippine mobile number.')
+    setBusy(true)
+    try {
+      const saved = await updateLocalOwnerProfile({ user, firstName, lastName, mobileNumber })
+      updateOfflineUserProfile(saved)
+      setFirstName(saved.firstName)
+      setLastName(saved.lastName)
+      setMobileNumber(saved.mobileNumber)
+      setNotice('Profile saved on this device. Your PIN was not changed.')
+    } catch (requestError) {
+      setError(requestError.message || 'Could not save your profile.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function handleCancel() {
+    setFirstName(user?.firstName || '')
+    setLastName(user?.lastName || '')
+    setMobileNumber(user?.mobileNumber || '')
+    setError('')
+    setNotice('')
+  }
+
+  async function handlePhotoSelect(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setError('')
+    setNotice('')
+    setBusy(true)
+    try {
+      const uploaded = await uploadUserAvatar({ user, file, previousAvatarPath: profile.avatarPath })
+      updateOfflineUserProfile({ avatarPath: uploaded.avatarPath })
+      await profile.refresh()
+      setNotice('Profile picture saved on this device.')
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to save profile picture.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handlePhotoDelete() {
+    setError('')
+    setNotice('')
+    setBusy(true)
+    try {
+      await deleteUserAvatar({ user, avatarPath: profile.avatarPath })
+      updateOfflineUserProfile({ avatarPath: null })
+      await profile.refresh()
+      setNotice('Profile picture removed from this device.')
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to remove profile picture.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const displayName = profile.displayName || formatFullName(user) || 'Store Owner'
+  return (
+    <section className="space-y-5" aria-labelledby="owner-profile-title">
+      <header className="flex items-start gap-3">
+        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-sari-50 text-sari-700"><UserRound size={21} /></span>
+        <div>
+          <h2 id="owner-profile-title" className="text-xl font-black text-slate-900">Profile</h2>
+          <p className="mt-1 text-sm leading-6 text-slate-500">Manage the personal information collected when you created your store account.</p>
+        </div>
+      </header>
+
+      {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">{error}</p>}
+      {notice && <p role="status" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800"><CheckCircle2 size={16} />{notice}</p>}
+
+      <form onSubmit={handleSave} className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+        <h3 className="font-black text-slate-900">Personal information</h3>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <label className="text-sm font-bold text-slate-700">First Name<input required maxLength={60} value={firstName} onChange={(event) => setFirstName(event.target.value)} className={fieldClass} autoComplete="given-name" /></label>
+          <label className="text-sm font-bold text-slate-700">Last Name<input required maxLength={60} value={lastName} onChange={(event) => setLastName(event.target.value)} className={fieldClass} autoComplete="family-name" /></label>
+          <label className="text-sm font-bold text-slate-700">Philippine mobile number<input required type="tel" inputMode="tel" value={mobileNumber} onChange={(event) => setMobileNumber(event.target.value)} className={fieldClass} autoComplete="tel" aria-describedby="owner-mobile-format" /><span id="owner-mobile-format" className="mt-1 block text-xs font-normal text-slate-500">{mobileNumber ? formatPhMobileDisplay(mobileNumber) : 'Use 09XXXXXXXXX or +639XXXXXXXXX.'}</span></label>
+        </div>
+        {(!user?.firstName || !user?.lastName) && (
+          <p className="mt-3 text-xs leading-5 text-slate-500">
+            Existing account name: <strong>{formatFullName(user) || 'Not set'}</strong>. It is not split automatically; enter both names to standardize it.
+          </p>
+        )}
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button type="submit" disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-sari-700 px-5 text-sm font-bold text-white hover:bg-sari-800 disabled:opacity-60">{busy ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}Save changes</button>
+          <button type="button" disabled={busy} onClick={handleCancel} className="min-h-11 rounded-xl border border-slate-200 px-5 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60">Cancel</button>
+        </div>
+      </form>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6" aria-label="Profile picture">
+        <h3 className="font-black text-slate-900">Profile picture</h3>
+        <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            {profile.avatarUrl ? <img src={profile.avatarUrl} alt={`${displayName} profile`} className="h-16 w-16 shrink-0 rounded-full object-cover" /> : <span className="grid h-16 w-16 shrink-0 place-items-center rounded-full bg-sari-100 text-lg font-black text-sari-800">{profile.initials}</span>}
+            <div className="min-w-0"><p className="truncate font-bold text-slate-900">{displayName}</p><p className="text-sm text-slate-500">{formatPhMobileDisplay(profile.mobileNumber || user?.mobileNumber || '')}</p></div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <label className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl bg-sari-700 px-4 text-sm font-bold text-white hover:bg-sari-800 ${busy ? 'pointer-events-none opacity-60' : ''}`}><Upload size={15} />{profile.avatarUrl ? 'Change photo' : 'Upload photo'}<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={handlePhotoSelect} className="sr-only" /></label>
+            {profile.avatarUrl && <button type="button" disabled={busy} onClick={() => void handlePhotoDelete()} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-rose-200 px-4 text-sm font-bold text-rose-700 disabled:opacity-60"><Trash2 size={15} />Remove</button>}
+          </div>
+        </div>
+        <p className="mt-3 text-xs leading-5 text-slate-500">PNG, JPEG, or WebP up to 2 MB. Photos are saved locally in this browser.</p>
+      </section>
+    </section>
+  )
+}
