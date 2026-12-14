@@ -182,6 +182,26 @@ db.version(13).stores({
   localUserAuth: 'username, email, userId, storeId, updatedAt',
   mediaCache: 'key, storeId, kind, updatedAt',
 })
+db.version(14).stores({
+  products: 'id, sku, barcode, category, name, scopeKey, [storeId+userId]',
+  categories: 'name',
+  cart: 'key',
+  scopedCarts: 'scopeKey, storeId, userId',
+  transactions: 'id, createdAt, paymentMethod, scopeKey, [storeId+userId], &eventId',
+  pendingSync: 'id, transactionId, status, createdAt, scopeKey, [storeId+userId], &eventId',
+  appRecords: '++id, type, createdAt, status, scopeKey, [storeId+userId], storeId, operationId',
+  heldCarts: 'id, createdAt, customerName, scopeKey, [storeId+userId]',
+  reconciliationNotes: '++id, eventId, createdAt, scopeKey, [storeId+userId]',
+  legacyQuarantine: '++id, sourceTable, sourceId, createdAt, status',
+  storeProducts: '[storeId+id], storeId, sku, barcode, category, name, updatedAt, version, [storeId+barcode]',
+  storeTransactions: '[storeId+id], storeId, createdAt, actorId, receiptNumber, syncStatus, [storeId+eventId]',
+  notifications: 'id, storeId, type, read, dismissed, createdAt, dedupeKey, [storeId+createdAt], [storeId+dedupeKey]',
+  storeProfiles: 'storeId, updatedAt, settingsVersion',
+  pendingInventoryOps: 'id, operationId, storeId, scopeKey, action, status, createdAt, [storeId+status]',
+  localPinAuth: 'mobileNumber, userId, storeId, updatedAt',
+  localUserAuth: 'username, userId, storeId, updatedAt',
+  mediaCache: 'key, storeId, kind, updatedAt',
+})
 
 export async function initializeDatabase() {
   await db.transaction('rw', db.categories, async () => {

@@ -3,15 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../database/localDb'
 import {
   derivePasswordVerifier,
+  fetchForgotPasswordQuestion,
   getActiveStoredLoginLockout,
   getLoginLockoutStatus,
   loginWithUsernamePassword,
-  resetPasswordWithEmailCode,
+  resetPasswordWithSecurityAnswer,
   saveOfflineUserCredential,
-  sendForgotPasswordCode,
   signUpWithUsernamePassword,
   updateLocalOwnerProfile,
-  verifyForgotPasswordCode,
+  updateSecurityQuestion,
+  verifyForgotPasswordAnswer,
   verifyOfflinePasswordLogin,
   verifyPasswordVerifier,
 } from './mobilePinAuth'
@@ -22,13 +23,13 @@ const profile = {
   storeName: 'Tindahan ni Nanay',
   storeRole: 'owner',
   role: 'admin',
-  email: 'elena@grosari.ph',
   firstName: 'Elena',
   lastName: 'Santos',
   displayName: 'Elena Santos',
+  securityQuestion: 'What was the name of your first pet?',
 }
 
-describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gmail OTP reset', () => {
+describe('username, password & security question auth offline PBKDF2, cold-start wakeup & 3-step reset', () => {
   beforeEach(async () => {
     if (typeof localStorage !== 'undefined') localStorage.clear()
     await db.delete()
@@ -43,7 +44,7 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
     await db.delete()
   })
 
-  it('stores salted PBKDF2 verifier (never plaintext) and unlocks case-insensitively', async () => {
+  it('stores salted PBKDF2 verifiers for password and security answer (never plaintext) and unlocks case-insensitively', async () => {
     const verifier = await derivePasswordVerifier('StorePass1')
     expect(verifier.encoded).toMatch(/^pbkdf2_sha256\$100000\$[0-9a-f]{32}\$[0-9a-f]{64}$/)
     expect(await verifyPasswordVerifier('StorePass1', verifier.encoded)).toBe(true)
@@ -51,23 +52,27 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
 
     await saveOfflineUserCredential({
       username: 'ElenaStore1',
-      email: 'Elena@Grosari.PH',
       password: 'StorePass1',
+      securityQuestion: 'What was the name of your first pet?',
+      securityAnswer: 'Bantay',
       userProfile: profile,
     })
 
     const stored = await db.localUserAuth.get('elenastore1')
     expect(stored).toBeTruthy()
-    expect(stored.email).toBe('elena@grosari.ph')
+    expect(stored.securityQuestion).toBe('What was the name of your first pet?')
     expect(stored.passwordHash).toMatch(/^pbkdf2_sha256\$/)
+    expect(stored.securityAnswerHash).toMatch(/^pbkdf2_sha256\$/)
     expect(JSON.stringify(stored)).not.toContain('StorePass1')
+    expect(JSON.stringify(stored)).not.toContain('Bantay')
+    expect(JSON.stringify(stored)).not.toContain('bantay')
 
     const unlocked = await verifyOfflinePasswordLogin({ username: '  ELENASTORE1 ', password: 'StorePass1' })
     expect(unlocked).toMatchObject({
       id: 'owner-u1',
       storeId: 'store-u1',
       username: 'elenastore1',
-      email: 'elena@grosari.ph',
+      securityQuestion: 'What was the name of your first pet?',
       offlineAuthenticated: true,
     })
   })
@@ -75,8 +80,9 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
   it('locks out username for 3 minutes after 5 failed offline attempts and unlocks cleanly', async () => {
     await saveOfflineUserCredential({
       username: 'elenastore1',
-      email: 'elena@grosari.ph',
       password: 'StorePass1',
+      securityQuestion: 'What was the name of your first pet?',
+      securityAnswer: 'Bantay',
       userProfile: profile,
     })
 
@@ -117,7 +123,7 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
     expect(afterExpiryStatus.failedAttempts).toBe(0)
   })
 
-  it('surfaces exact backend signup error messages, wakes sleeping server on network timeout, and completes 3-step email reset', async () => {
+  it('surfaces exact backend signup error messages, wakes sleeping server on network timeout, and completes 3-step security question reset', async () => {
     vi.stubEnv('VITE_LOCAL_ONLY', 'false')
     vi.stubEnv('VITE_API_BASE_URL', '')
     vi.stubEnv('VITE_API_URL', 'https://api.example.test')
@@ -126,17 +132,18 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
     const dupFetch = vi.fn().mockResolvedValue({
       ok: false,
       status: 409,
-      json: async () => ({ error: 'EMAIL_TAKEN', message: 'Email address is already registered.' }),
+      json: async () => ({ error: 'USERNAME_TAKEN', message: 'Username is already taken.' }),
     })
     await expect(signUpWithUsernamePassword({
       storeName: 'Nanay Nena Store',
       firstName: 'Elena',
       lastName: 'Santos',
       username: 'NanayNena1',
-      email: 'Elena@Gmail.COM',
       password: 'StorePass1',
+      securityQuestion: 'What was the name of your first pet?',
+      securityAnswer: 'Bantay',
       fetchImpl: dupFetch,
-    })).rejects.toThrow('Email address is already registered.')
+    })).rejects.toThrow('Username is already taken.')
 
     // Cold-start retry warms /api/health and succeeds on retry
     const wakeupCalls = []
@@ -157,10 +164,10 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
             user_id: 11,
             store_id: 22,
             username: 'nanaynena1',
-            email: 'elena@gmail.com',
             mobile_number: null,
             first_name: 'Elena',
             last_name: 'Santos',
+            security_question: 'What was the name of your first pet?',
             role: 'owner',
             status: 'active',
           },
@@ -175,8 +182,9 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
       firstName: 'Elena',
       lastName: 'Santos',
       username: 'NanayNena1',
-      email: 'Elena@Gmail.COM',
       password: 'StorePass1',
+      securityQuestion: 'What was the name of your first pet?',
+      securityAnswer: 'Bantay',
       fetchImpl: coldStartFetch,
       onStatusChange: (msg) => statusMessages.push(msg),
     })
@@ -190,44 +198,42 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
       id: '11',
       storeId: '22',
       username: 'nanaynena1',
-      email: 'elena@gmail.com',
+      securityQuestion: 'What was the name of your first pet?',
     })
 
-    // 3-Step Email Forgot Password Flow
-    const sendCodeFetch = vi.fn().mockResolvedValue({
+    // 3-Step Security Question Forgot Password Flow
+    const questionFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ sent: true, email: 'elena@gmail.com', cooldownSeconds: 60 }),
+      json: async () => ({ username: 'nanaynena1', securityQuestion: 'What was the name of your first pet?' }),
     })
-    expect(await sendForgotPasswordCode({ email: 'Elena@Gmail.COM', fetchImpl: sendCodeFetch })).toMatchObject({
-      sent: true,
-      email: 'elena@gmail.com',
-      cooldownSeconds: 60,
+    expect(await fetchForgotPasswordQuestion({ username: 'NanayNena1', fetchImpl: questionFetch })).toEqual({
+      username: 'nanaynena1',
+      securityQuestion: 'What was the name of your first pet?',
     })
 
-    const verifyCodeFetch = vi.fn().mockResolvedValue({
+    const verifyAnswerFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ verified: true, email: 'elena@gmail.com', resetToken: 'signed.reset.token' }),
+      json: async () => ({ verified: true, username: 'nanaynena1', resetToken: 'signed.reset.token' }),
     })
-    expect(await verifyForgotPasswordCode({
-      email: 'elena@gmail.com',
-      code: '482910',
-      fetchImpl: verifyCodeFetch,
+    expect(await verifyForgotPasswordAnswer({
+      username: 'nanaynena1',
+      securityAnswer: '  Bantay ',
+      fetchImpl: verifyAnswerFetch,
     })).toMatchObject({ verified: true, resetToken: 'signed.reset.token' })
 
     const resetFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ ok: true, reset: true, email: 'elena@gmail.com' }),
+      json: async () => ({ ok: true, reset: true, username: 'nanaynena1' }),
     })
-    expect(await resetPasswordWithEmailCode({
-      email: 'elena@gmail.com',
-      code: '482910',
+    expect(await resetPasswordWithSecurityAnswer({
+      username: 'nanaynena1',
       resetToken: 'signed.reset.token',
       newPassword: 'NewStorePass2',
       fetchImpl: resetFetch,
-    })).toEqual({ ok: true, reset: true, email: 'elena@gmail.com' })
+    })).toEqual({ ok: true, reset: true, username: 'nanaynena1' })
 
     const loginFetch = vi.fn().mockResolvedValue({
       ok: true,
@@ -235,7 +241,16 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
       json: async () => ({
         verified: true,
         token: 'jwt.token.value',
-        user: { user_id: 11, store_id: 22, username: 'nanaynena1', email: 'elena@gmail.com', first_name: 'Elena', last_name: 'Santos', role: 'owner', status: 'active' },
+        user: {
+          user_id: 11,
+          store_id: 22,
+          username: 'nanaynena1',
+          first_name: 'Elena',
+          last_name: 'Santos',
+          security_question: 'What was the name of your first pet?',
+          role: 'owner',
+          status: 'active',
+        },
         store: { store_id: 22, store_name: 'Nanay Nena Store' },
       }),
     })
@@ -245,32 +260,45 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
       fetchImpl: loginFetch,
     })
     expect(loggedIn.mode).toBe('supabase')
-    expect(loggedIn.user.email).toBe('elena@gmail.com')
+    expect(loggedIn.user.username).toBe('nanaynena1')
   })
 
-  it('updates owner profile, email, and username locally without requiring a mobile number', async () => {
+  it('updates owner profile and security question locally without email or mobile number', async () => {
     await saveOfflineUserCredential({
       username: 'olduser1',
-      email: 'old@grosari.ph',
       password: 'StorePass1',
-      userProfile: { ...profile, username: 'olduser1', email: 'old@grosari.ph' },
+      securityQuestion: 'What was the name of your first pet?',
+      securityAnswer: 'Bantay',
+      userProfile: { ...profile, username: 'olduser1' },
     })
 
     const updated = await updateLocalOwnerProfile({
-      user: { ...profile, username: 'olduser1', email: 'old@grosari.ph', offlineAuthenticated: true },
+      user: { ...profile, username: 'olduser1', offlineAuthenticated: true },
       firstName: 'Elena Maria',
       lastName: 'Santos',
       username: 'newuser2',
-      email: 'new@grosari.ph',
     })
     expect(updated.username).toBe('newuser2')
-    expect(updated.email).toBe('new@grosari.ph')
     expect(await db.localUserAuth.get('olduser1')).toBeUndefined()
     expect(await db.localUserAuth.get('newuser2')).toMatchObject({
       firstName: 'Elena Maria',
       lastName: 'Santos',
-      email: 'new@grosari.ph',
     })
+
+    const secUpdated = await updateSecurityQuestion({
+      user: { ...updated, username: 'newuser2', offlineAuthenticated: true },
+      currentPassword: 'StorePass1',
+      securityQuestion: 'What city were you born in?',
+      securityAnswer: 'Quezon City',
+    })
+    expect(secUpdated).toEqual({
+      ok: true,
+      securityQuestion: 'What city were you born in?',
+    })
+
+    const storedAfter = await db.localUserAuth.get('newuser2')
+    expect(storedAfter.securityQuestion).toBe('What city were you born in?')
+    expect(await verifyPasswordVerifier('quezon city', storedAfter.securityAnswerHash)).toBe(true)
   })
 
   it('normalizes VITE_API_BASE_URL and falls back to Render on grosari.vercel.app', async () => {
@@ -285,7 +313,7 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
         ok: true,
         status: 201,
         json: async () => ({
-          user: { user_id: 55, store_id: 66, username: 'verceluser1', email: 'v@grosari.ph', role: 'owner', status: 'active' },
+          user: { user_id: 55, store_id: 66, username: 'verceluser1', security_question: 'What was the name of your first pet?', role: 'owner', status: 'active' },
           store: { store_id: 66, store_name: 'Vercel Store' },
           token: 'tok-55',
         }),
@@ -297,8 +325,9 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
       firstName: 'Ana',
       lastName: 'Reyes',
       username: 'verceluser1',
-      email: 'v@grosari.ph',
       password: 'StorePass1',
+      securityQuestion: 'What was the name of your first pet?',
+      securityAnswer: 'Bantay',
       fetchImpl: fetchMock,
     })
 
@@ -310,8 +339,9 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
       firstName: 'Ana',
       lastName: 'Reyes',
       username: 'verceluser2',
-      email: 'v2@grosari.ph',
       password: 'StorePass1',
+      securityQuestion: 'What was the name of your first pet?',
+      securityAnswer: 'Bantay',
       fetchImpl: fetchMock,
     })
 

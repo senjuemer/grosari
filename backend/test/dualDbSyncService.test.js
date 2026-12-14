@@ -3,8 +3,9 @@ import { once } from 'node:events'
 import { describe, test } from 'node:test'
 import { createApp } from '../src/app.js'
 import { readBackendConfig } from '../src/config.js'
-import { coerceMysqlColumnValue, upsertMysqlRows } from '../src/mysql10TableService.js'
+import { coerceMysqlColumnValue, createMysql10TableClient, upsertMysqlRows } from '../src/mysql10TableService.js'
 import { coerceSupabaseColumnValue, createDualDbSyncService } from '../src/services/dualDbSyncService.js'
+import { wrapSupabaseClientWithMysqlFallback } from '../src/supabaseProduction.js'
 
 function createInMemorySupabaseClient(initial = {}) {
   const db = {
@@ -228,11 +229,12 @@ describe('dualDbSyncService (10-table bidirectional Supabase <-> MySQL sync)', (
     }
     const res = await upsertMysqlRows(strictNullPool, 'users', [{
       user_id: 1,
+      store_id: 10,
       username: 'elena1',
-      email: 'elena@grosari.ph',
       mobile_number: null,
       first_name: 'Elena',
       last_name: 'Santos',
+      security_question: 'What was the name of your first pet?',
       role: 'owner',
       status: 'active',
     }])
@@ -246,10 +248,11 @@ describe('dualDbSyncService (10-table bidirectional Supabase <-> MySQL sync)', (
         user_id: 101,
         store_id: 201,
         username: 'owner1',
-        email: 'owner1@grosari.ph',
         mobile_number: null,
         first_name: 'Ana',
         last_name: 'Santos',
+        security_question: 'What was the name of your first pet?',
+        security_answer_hash: 'scrypt$' + '1'.repeat(32) + '$' + '2'.repeat(128),
         role: 'owner',
         status: 'active',
         created_at: '2026-12-14T01:00:00.000Z',
@@ -389,5 +392,59 @@ describe('dualDbSyncService (10-table bidirectional Supabase <-> MySQL sync)', (
       server.close()
       await once(server, 'close')
     }
+  })
+
+  test('wrapSupabaseClientWithMysqlFallback preserves returned Postgrest filter builders across .select().eq() and falls back to MySQL on unreachable Supabase', async () => {
+    const immutableSupa = {
+      from(table) {
+        return {
+          select(cols) {
+            return {
+              eq(col, val) {
+                return {
+                  maybeSingle: async () => ({
+                    data: table === 'users' && cols === 'user_id' && col === 'username' && val === 'ana1'
+                      ? { user_id: 77 }
+                      : null,
+                    error: null,
+                  }),
+                }
+              },
+            }
+          },
+        }
+      },
+    }
+    const mockPool = createMockMysqlPool({
+      users: [{ user_id: 88, username: 'offline1', status: 'active' }],
+    })
+    const wrapped = wrapSupabaseClientWithMysqlFallback({
+      supabaseClient: immutableSupa,
+      mysqlClient: createMysql10TableClient({ pool: mockPool }),
+    })
+    const okRes = await wrapped.from('users').select('user_id').eq('username', 'ana1').maybeSingle()
+    assert.deepEqual(okRes.data, { user_id: 77 })
+
+    const unreachableSupa = {
+      from() {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  maybeSingle: async () => ({ data: null, error: { message: 'TypeError: fetch failed' } }),
+                }
+              },
+            }
+          },
+        }
+      },
+    }
+    const wrappedFallback = wrapSupabaseClientWithMysqlFallback({
+      supabaseClient: unreachableSupa,
+      mysqlClient: createMysql10TableClient({ pool: mockPool }),
+    })
+    const fbRes = await wrappedFallback.from('users').select('user_id').eq('username', 'offline1').maybeSingle()
+    assert.equal(fbRes.data?.user_id, 88)
   })
 })

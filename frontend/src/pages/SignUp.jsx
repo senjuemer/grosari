@@ -3,10 +3,11 @@ import {
   Camera,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
   Lock,
-  Mail,
   MapPin,
+  ShieldCheck,
   Store,
   UserRound,
   X,
@@ -15,10 +16,14 @@ import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { fileToDataUrl, uploadUserAvatar, validateAvatarFile } from '../services/avatarStorage'
 import {
-  isValidEmail,
+  CUSTOM_SECURITY_QUESTION_OPTION,
+  SECURITY_QUESTIONS,
   isValidPassword,
+  isValidSecurityAnswer,
+  isValidSecurityQuestion,
   isValidUsername,
-  normalizeEmail,
+  normalizeSecurityAnswer,
+  normalizeSecurityQuestion,
   normalizeUsername,
   sanitizeUsernameInput,
 } from '../utils/authCredentials'
@@ -37,11 +42,14 @@ export default function SignUp() {
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
   const [username, setUsername] = useState('')
-  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [selectedQuestion, setSelectedQuestion] = useState(SECURITY_QUESTIONS[0])
+  const [customQuestion, setCustomQuestion] = useState('')
+  const [securityAnswer, setSecurityAnswer] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+  const [showSecurityAnswer, setShowSecurityAnswer] = useState(false)
   const [avatarFile, setAvatarFile] = useState(null)
   const [avatarPreview, setAvatarPreview] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -86,15 +94,21 @@ export default function SignUp() {
     if (!cleanUsername || !isValidUsername(username)) {
       return setError('Username must be 3 to 12 English letters and numbers only.')
     }
-    const cleanEmail = normalizeEmail(email)
-    if (!cleanEmail || !isValidEmail(email)) {
-      return setError('Enter a valid email address.')
-    }
     if (!isValidPassword(password)) {
       return setError('Password must be at least 6 characters and combine letters and numbers.')
     }
     if (password !== confirmPassword) {
       return setError('Password confirmation does not match.')
+    }
+    const resolvedQuestion = selectedQuestion === CUSTOM_SECURITY_QUESTION_OPTION
+      ? normalizeSecurityQuestion(customQuestion)
+      : normalizeSecurityQuestion(selectedQuestion)
+    if (!isValidSecurityQuestion(resolvedQuestion)) {
+      return setError('Security question must be between 5 and 200 characters.')
+    }
+    const cleanSecurityAnswer = normalizeSecurityAnswer(securityAnswer)
+    if (!isValidSecurityAnswer(cleanSecurityAnswer)) {
+      return setError('Security answer must be at least 2 characters.')
     }
 
     setSubmitting(true)
@@ -106,8 +120,9 @@ export default function SignUp() {
         firstName,
         lastName,
         username: cleanUsername,
-        email: cleanEmail,
         password,
+        securityQuestion: resolvedQuestion,
+        securityAnswer: cleanSecurityAnswer,
         onStatusChange: (msg) => setStatusMessage(msg),
       })
 
@@ -126,9 +141,8 @@ export default function SignUp() {
 
   const trimmedUsername = username.trim()
   const usernameValid = !trimmedUsername || isValidUsername(trimmedUsername)
-  const trimmedEmail = email.trim()
-  const emailValid = !trimmedEmail || isValidEmail(trimmedEmail)
   const passwordValid = !password || isValidPassword(password)
+  const isCustomQuestion = selectedQuestion === CUSTOM_SECURITY_QUESTION_OPTION
 
   return (
     <main className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 py-8 sm:px-8">
@@ -144,7 +158,7 @@ export default function SignUp() {
         <div className="mb-6">
           <h1 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Create your store account</h1>
           <p className="mt-1.5 text-sm leading-6 text-slate-500">
-            Set up your store with a username, email, and password — sign in daily with your username and reset via email if needed.
+            Set up your store with a username, password, and security question — no email or SMS needed.
           </p>
         </div>
 
@@ -272,31 +286,6 @@ export default function SignUp() {
           </div>
 
           <label className="block">
-            <span className="mb-1.5 block text-sm font-semibold text-slate-700">Email</span>
-            <span className="relative block">
-              <Mail size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                id="signup-email"
-                type="email"
-                inputMode="email"
-                required
-                maxLength={254}
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="e.g. owner@example.com"
-                className={fieldClass}
-              />
-            </span>
-            <span className={`mt-1 block text-xs ${emailValid ? 'text-slate-500' : 'font-semibold text-rose-600'}`}>
-              Used only if you forget your password and need a 6-digit verification code.
-            </span>
-          </label>
-
-          <label className="block">
             <span className="mb-1.5 block text-sm font-semibold text-slate-700">Username</span>
             <span className="relative block">
               <KeyRound size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -374,6 +363,74 @@ export default function SignUp() {
               </button>
             </span>
           </label>
+
+          <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+            <label className="block">
+              <span className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold text-slate-700">
+                <HelpCircle size={16} className="text-sari-700" />
+                Security Question
+              </span>
+              <select
+                id="signup-security-question"
+                value={selectedQuestion}
+                onChange={(e) => setSelectedQuestion(e.target.value)}
+                className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
+              >
+                {SECURITY_QUESTIONS.map((question) => (
+                  <option key={question} value={question}>{question}</option>
+                ))}
+                <option value={CUSTOM_SECURITY_QUESTION_OPTION}>Write my own question</option>
+              </select>
+            </label>
+
+            {isCustomQuestion && (
+              <label className="block">
+                <span className="mb-1.5 block text-sm font-semibold text-slate-700">Custom Security Question</span>
+                <input
+                  id="signup-custom-security-question"
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={customQuestion}
+                  onChange={(e) => setCustomQuestion(e.target.value)}
+                  placeholder="Write your own recovery question"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
+                />
+              </label>
+            )}
+
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Security Answer</span>
+              <span className="relative block">
+                <ShieldCheck size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="signup-security-answer"
+                  type={showSecurityAnswer ? 'text' : 'password'}
+                  required
+                  maxLength={200}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={securityAnswer}
+                  onChange={(e) => setSecurityAnswer(e.target.value)}
+                  placeholder="Enter your answer (not case-sensitive)"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-12 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
+                />
+                <button
+                  type="button"
+                  aria-label={showSecurityAnswer ? 'Hide security answer' : 'Show security answer'}
+                  onClick={() => setShowSecurityAnswer((prev) => !prev)}
+                  className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  {showSecurityAnswer ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </span>
+              <span className="mt-1 block text-xs text-slate-500">
+                Used to reset your password if you forget it — no email needed.
+              </span>
+            </label>
+          </div>
 
           <button
             type="submit"

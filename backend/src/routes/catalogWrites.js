@@ -700,7 +700,7 @@ export function createCatalogWrites({
           .update({ profile_picture: nextPath, updated_at: new Date().toISOString() })
           .eq('store_id', dbId(storeId))
           .eq('user_id', dbId(userId))
-          .select('user_id,store_id,username,email,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
+          .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
           .single()
         if (error || !data) {
           if (imageDataUrl && nextPath) await removeFromStorageBucket(client, { bucket: AVATAR_BUCKET, path: nextPath })
@@ -749,7 +749,7 @@ export function createCatalogWrites({
           .update({ profile_picture: null, updated_at: new Date().toISOString() })
           .eq('store_id', dbId(storeId))
           .eq('user_id', dbId(userId))
-          .select('user_id,store_id,username,email,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
+          .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
           .single()
         if (error || !data) return res.status(503).json({ message: 'Could not clear profile picture.' })
         readCache?.invalidatePrefix(`store:${storeId}:`)
@@ -799,7 +799,6 @@ export function createCatalogWrites({
           .insert({
             store_id: sid,
             username: cleanUsername,
-            email: null,
             mobile_number: null,
             first_name: cleanFirst,
             last_name: cleanLast,
@@ -810,7 +809,7 @@ export function createCatalogWrites({
             created_at: nowIso,
             updated_at: nowIso,
           })
-          .select('user_id,store_id,username,email,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
+          .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
           .single()
 
         if (inserted.error || !inserted.data) {
@@ -886,7 +885,7 @@ export function createCatalogWrites({
           .eq('store_id', dbId(storeId))
           .eq('user_id', dbId(userId))
           .eq('role', 'cashier')
-          .select('user_id,store_id,username,email,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
+          .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
           .single()
         if (error || !data) return res.status(503).json({ message: 'Could not update staff account.' })
         readCache?.invalidatePrefix(`store:${storeId}:`)

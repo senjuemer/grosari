@@ -3,14 +3,18 @@ import mysql from 'mysql2/promise'
 import { toDbPhMobile } from './utils/phMobile.js'
 import {
   BUSINESS_TIMEZONE,
+  SECURITY_QUESTIONS,
   dbId,
   ensurePosRecord,
   hashPasswordScrypt,
   hashPinHex,
-  isValidEmail,
+  hashSecurityAnswer,
   isValidPassword,
+  isValidSecurityAnswer,
+  isValidSecurityQuestion,
   isValidUsername,
-  normalizeEmail,
+  normalizeSecurityAnswer,
+  normalizeSecurityQuestion,
   normalizeUsername,
   resolveManilaDateBounds,
   sanitizeEloadRow,
@@ -24,17 +28,22 @@ import {
   validateAndConvertMobile,
   verifyPasswordScrypt,
   verifyPinHex,
+  verifySecurityAnswer,
 } from './supabase10TableService.js'
 
 export {
   BUSINESS_TIMEZONE,
+  SECURITY_QUESTIONS,
   dbId,
   hashPasswordScrypt,
   hashPinHex,
-  isValidEmail,
+  hashSecurityAnswer,
   isValidPassword,
+  isValidSecurityAnswer,
+  isValidSecurityQuestion,
   isValidUsername,
-  normalizeEmail,
+  normalizeSecurityAnswer,
+  normalizeSecurityQuestion,
   normalizeUsername,
   resolveManilaDateBounds,
   sanitizeEloadRow,
@@ -48,6 +57,7 @@ export {
   validateAndConvertMobile,
   verifyPasswordScrypt,
   verifyPinHex,
+  verifySecurityAnswer,
 }
 
 const VALID_TABLES = new Set(TEN_TABLES)
@@ -68,9 +78,10 @@ export const TABLE_PK = Object.freeze({
 
 export const TABLE_COLUMNS = Object.freeze({
   users: [
-    'user_id', 'store_id', 'username', 'email', 'mobile_number',
+    'user_id', 'store_id', 'username', 'mobile_number',
     'first_name', 'last_name', 'profile_picture', 'role', 'status',
-    'pin_hash_hex', 'password_hash', 'created_at', 'updated_at',
+    'pin_hash_hex', 'password_hash', 'security_question', 'security_answer_hash',
+    'created_at', 'updated_at',
   ],
   store: [
     'store_id', 'user_id', 'store_name', 'owner_name', 'business_type',

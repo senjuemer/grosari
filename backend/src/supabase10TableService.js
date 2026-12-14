@@ -1,24 +1,34 @@
 import { pbkdf2Sync, randomUUID, timingSafeEqual } from 'node:crypto'
 import { fromDbPhMobile, normalizePhMobile, toDbPhMobile } from './utils/phMobile.js'
 import {
+  SECURITY_QUESTIONS,
   hashPasswordScrypt,
-  isValidEmail,
+  hashSecurityAnswer,
   isValidPassword,
+  isValidSecurityAnswer,
+  isValidSecurityQuestion,
   isValidUsername,
-  normalizeEmail,
+  normalizeSecurityAnswer,
+  normalizeSecurityQuestion,
   normalizeUsername,
   verifyPasswordScrypt,
+  verifySecurityAnswer,
 } from './utils/authCredentials.js'
 import { toBigIntId } from './supabaseClient.js'
 
 export {
+  SECURITY_QUESTIONS,
   hashPasswordScrypt,
-  isValidEmail,
+  hashSecurityAnswer,
   isValidPassword,
+  isValidSecurityAnswer,
+  isValidSecurityQuestion,
   isValidUsername,
-  normalizeEmail,
+  normalizeSecurityAnswer,
+  normalizeSecurityQuestion,
   normalizeUsername,
   verifyPasswordScrypt,
+  verifySecurityAnswer,
 }
 
 export const TEN_TABLES = Object.freeze([
@@ -113,6 +123,7 @@ export function sanitizeUserRow(row) {
   const {
     pin_hash_hex: _ignoredPin,
     password_hash: _ignoredPassword,
+    security_answer_hash: _ignoredSecurityAnswer,
     ...rest
   } = row
   return {
@@ -121,7 +132,7 @@ export function sanitizeUserRow(row) {
     user_id: row.user_id,
     store_id: row.store_id,
     username: row.username ? String(row.username).trim().toLowerCase() : null,
-    email: row.email ? String(row.email).trim().toLowerCase() : null,
+    security_question: row.security_question ? String(row.security_question).trim() : null,
     mobile_number: fromDbPhMobile(row.mobile_number),
   }
 }

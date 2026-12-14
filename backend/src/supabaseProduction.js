@@ -13,7 +13,8 @@ import { createSupabaseDiagnosticRouter } from './routes/supabaseDiagnosticRoute
 import { createSupabaseBackendClient, isValidPublishableKey, isValidServiceRoleKey } from './supabaseClient.js'
 import { createMysql10TableClient, isSupabaseUnreachableError } from './mysql10TableService.js'
 
-function wrapBuilderWithFallback(supaBuilder, mysqlClient, table) {
+function wrapBuilderWithFallback(initialSupaBuilder, mysqlClient, table) {
+  let supaBuilder = initialSupaBuilder
   const ops = []
   let terminal = null
   const replay = (targetBuilder) => {
@@ -37,21 +38,27 @@ function wrapBuilderWithFallback(supaBuilder, mysqlClient, table) {
       throw err
     }
   }
+  const step = (method) => (...args) => {
+    ops.push([method, args])
+    supaBuilder = supaBuilder[method](...args)
+    return proxy
+  }
   const proxy = {
-    select(...args) { ops.push(['select', args]); supaBuilder.select(...args); return proxy },
-    insert(...args) { ops.push(['insert', args]); supaBuilder.insert(...args); return proxy },
-    update(...args) { ops.push(['update', args]); supaBuilder.update(...args); return proxy },
-    delete(...args) { ops.push(['delete', args]); supaBuilder.delete(...args); return proxy },
-    eq(...args) { ops.push(['eq', args]); supaBuilder.eq(...args); return proxy },
-    is(...args) { ops.push(['is', args]); supaBuilder.is(...args); return proxy },
-    in(...args) { ops.push(['in', args]); supaBuilder.in(...args); return proxy },
-    gt(...args) { ops.push(['gt', args]); supaBuilder.gt(...args); return proxy },
-    gte(...args) { ops.push(['gte', args]); supaBuilder.gte(...args); return proxy },
-    lte(...args) { ops.push(['lte', args]); supaBuilder.lte(...args); return proxy },
-    ilike(...args) { ops.push(['ilike', args]); supaBuilder.ilike(...args); return proxy },
-    order(...args) { ops.push(['order', args]); supaBuilder.order(...args); return proxy },
-    limit(...args) { ops.push(['limit', args]); supaBuilder.limit(...args); return proxy },
-    range(...args) { ops.push(['range', args]); supaBuilder.range(...args); return proxy },
+    select: step('select'),
+    insert: step('insert'),
+    upsert: step('upsert'),
+    update: step('update'),
+    delete: step('delete'),
+    eq: step('eq'),
+    is: step('is'),
+    in: step('in'),
+    gt: step('gt'),
+    gte: step('gte'),
+    lte: step('lte'),
+    ilike: step('ilike'),
+    order: step('order'),
+    limit: step('limit'),
+    range: step('range'),
     single() { terminal = { method: 'single', args: [] }; return handleResult(supaBuilder.single()) },
     maybeSingle() { terminal = { method: 'maybeSingle', args: [] }; return handleResult(supaBuilder.maybeSingle()) },
     then(resolve, reject) { return handleResult(supaBuilder).then(resolve, reject) },

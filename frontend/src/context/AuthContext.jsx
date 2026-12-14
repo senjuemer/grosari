@@ -14,12 +14,13 @@ import { fromDbPhMobile } from '../utils/phMobile'
 import { formatFullName, normalizeNamePart } from '../utils/name'
 import {
   clearApiSessionToken,
+  fetchForgotPasswordQuestion as fetchForgotPasswordQuestionService,
   getApiSessionToken,
   loginWithUsernamePassword as loginWithUsernamePasswordService,
-  resetPasswordWithEmailCode as resetPasswordWithEmailCodeService,
-  sendForgotPasswordCode as sendForgotPasswordCodeService,
+  resetPasswordWithSecurityAnswer as resetPasswordWithSecurityAnswerService,
   signUpWithUsernamePassword as signUpWithUsernamePasswordService,
-  verifyForgotPasswordCode as verifyForgotPasswordCodeService,
+  updateSecurityQuestion as updateSecurityQuestionService,
+  verifyForgotPasswordAnswer as verifyForgotPasswordAnswerService,
 } from '../services/mobilePinAuth'
 
 const OFFLINE_SESSION_KEY = 'grosari:offline-session'
@@ -55,7 +56,7 @@ async function getGrosariUser(authUser, selectedStoreId) {
   const uid = toBigIntId(authUser.id) ?? authUser.id
   const { data, error } = await supabase
     .from('users')
-    .select('user_id,store_id,username,email,mobile_number,first_name,last_name,profile_picture,role,status')
+    .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question')
     .eq('user_id', uid)
     .eq('status', 'active')
     .limit(1000)
@@ -94,9 +95,9 @@ async function getGrosariUser(authUser, selectedStoreId) {
   const base = {
     id: primaryUser?.user_id != null ? String(primaryUser.user_id) : String(authUser.id),
     username: primaryUser?.username ? String(primaryUser.username).toLowerCase() : null,
-    email: primaryUser?.email ? String(primaryUser.email).toLowerCase() : authUser.email,
     mobileNumber: fromDbPhMobile(primaryUser?.mobile_number) || '',
     avatarPath: primaryUser?.profile_picture || null,
+    securityQuestion: primaryUser?.security_question || null,
     firstName,
     lastName,
     displayName: formatFullName({ firstName, lastName, displayName: safeMetaName }),
@@ -239,17 +240,27 @@ export function AuthProvider({ children }) {
     return createdUser
   }, [])
 
-  const sendForgotPasswordCode = useCallback(async (payload) => {
-    return sendForgotPasswordCodeService(payload)
+  const fetchForgotPasswordQuestion = useCallback(async (payload) => {
+    return fetchForgotPasswordQuestionService(payload)
   }, [])
 
-  const verifyForgotPasswordCode = useCallback(async (payload) => {
-    return verifyForgotPasswordCodeService(payload)
+  const verifyForgotPasswordAnswer = useCallback(async (payload) => {
+    return verifyForgotPasswordAnswerService(payload)
   }, [])
 
-  const resetPasswordWithEmailCode = useCallback(async (payload) => {
-    return resetPasswordWithEmailCodeService(payload)
+  const resetPasswordWithSecurityAnswer = useCallback(async (payload) => {
+    return resetPasswordWithSecurityAnswerService(payload)
   }, [])
+
+  const updateSecurityQuestion = useCallback(async (payload = {}) => {
+    const outcome = await updateSecurityQuestionService({ ...payload, user })
+    if (outcome?.securityQuestion && user) {
+      const updatedUser = { ...user, securityQuestion: outcome.securityQuestion }
+      writeOfflineSession(updatedUser)
+      setUser(updatedUser)
+    }
+    return outcome
+  }, [user])
 
   const updateOfflineUserProfile = useCallback((updates = {}) => {
     if (!user?.offlineAuthenticated && !user?.apiAuthenticated) {
@@ -261,7 +272,7 @@ export function AuthProvider({ children }) {
       ...(typeof updates.firstName === 'string' ? { firstName: updates.firstName } : {}),
       ...(typeof updates.lastName === 'string' ? { lastName: updates.lastName } : {}),
       ...(typeof updates.username === 'string' ? { username: updates.username } : {}),
-      ...(typeof updates.email === 'string' ? { email: updates.email } : {}),
+      ...(typeof updates.securityQuestion === 'string' ? { securityQuestion: updates.securityQuestion } : {}),
       ...(typeof updates.mobileNumber === 'string' ? { mobileNumber: updates.mobileNumber } : {}),
       ...(typeof updates.avatarPath === 'string' || updates.avatarPath === null ? { avatarPath: updates.avatarPath } : {}),
     }
@@ -307,10 +318,11 @@ export function AuthProvider({ children }) {
       loginWithPin: loginWithPassword,
       registerWithUsernamePassword,
       registerWithMobilePin: registerWithUsernamePassword,
-      sendForgotPasswordCode,
-      verifyForgotPasswordCode,
-      resetPasswordWithEmailCode,
-      resetPassword: resetPasswordWithEmailCode,
+      fetchForgotPasswordQuestion,
+      verifyForgotPasswordAnswer,
+      resetPasswordWithSecurityAnswer,
+      resetPassword: resetPasswordWithSecurityAnswer,
+      updateSecurityQuestion,
       updateOfflineUserProfile,
       logout,
       getAccessToken,
@@ -323,9 +335,10 @@ export function AuthProvider({ children }) {
       refreshSession,
       loginWithPassword,
       registerWithUsernamePassword,
-      sendForgotPasswordCode,
-      verifyForgotPasswordCode,
-      resetPasswordWithEmailCode,
+      fetchForgotPasswordQuestion,
+      verifyForgotPasswordAnswer,
+      resetPasswordWithSecurityAnswer,
+      updateSecurityQuestion,
       updateOfflineUserProfile,
       logout,
       getAccessToken,

@@ -236,17 +236,20 @@ test('otpAuthRouter enforces 5-attempt 03:00 lockout against users table and str
     user_id: 42,
     store_id: 10,
     username: 'MariaStore',
-    email: '  Maria@Example.COM ',
     mobile_number: null,
     role: 'owner',
     status: 'active',
     password_hash: pwHash,
+    security_question: 'What was the name of your first pet?',
+    security_answer_hash: 'scrypt$' + '0'.repeat(32) + '$' + '0'.repeat(128),
     pin_hash_hex: '0'.repeat(64),
   })
   assert.equal(sanitized.pin_hash_hex, undefined)
   assert.equal(sanitized.password_hash, undefined)
+  assert.equal(sanitized.security_answer_hash, undefined)
+  assert.equal(sanitized.email, undefined)
   assert.equal(sanitized.username, 'mariastore')
-  assert.equal(sanitized.email, 'maria@example.com')
+  assert.equal(sanitized.security_question, 'What was the name of your first pet?')
   assert.equal(sanitized.mobile_number, null)
 
   const dbClient = {

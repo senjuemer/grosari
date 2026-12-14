@@ -1,27 +1,27 @@
-import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Router } from 'express'
-import { SignJWT } from 'jose'
+import { SignJWT, jwtVerify } from 'jose'
 import { rateLimit } from 'express-rate-limit'
 import {
   hashPasswordScrypt,
+  hashSecurityAnswer,
   isValidPassword,
-  normalizeEmail,
+  normalizeSecurityAnswer,
+  normalizeSecurityQuestion,
   normalizeUsername,
   verifyPasswordScrypt,
+  verifySecurityAnswer,
 } from '../utils/authCredentials.js'
 import { createSupabaseBackendClient, isValidServiceRoleKey } from '../supabaseClient.js'
-import { sanitizeStoreRow, sanitizeUserRow } from '../supabase10TableService.js'
+import { dbId, sanitizeStoreRow, sanitizeUserRow } from '../supabase10TableService.js'
 import { createMysql10TableClient } from '../mysql10TableService.js'
 import { wrapSupabaseClientWithMysqlFallback } from '../supabaseProduction.js'
-import { sendPasswordResetCodeEmail } from '../emailService.js'
 
 export const PIN_MAX_FAILED_ATTEMPTS = 5
 export const PIN_LOCKOUT_MS = 3 * 60_000
 export const MAX_FAILED_LOGIN_ATTEMPTS = PIN_MAX_FAILED_ATTEMPTS
 export const LOGIN_LOCKOUT_MS = PIN_LOCKOUT_MS
-const RESET_CODE_TTL_MS = 10 * 60_000
-const RESET_RESEND_COOLDOWN_MS = 60_000
-const RESET_MAX_ATTEMPTS = 5
+const RESET_TOKEN_TTL_MS = 10 * 60_000
 const MAX_LOCKOUT_ENTRIES = 2000
 const STALE_LOCKOUT_RETENTION_MS = 30 * 60_000
 const ALLOWED_BUSINESS_TYPES = new Set(['Sari-Sari Store', 'Grocery', 'Mini Mart', 'Other'])
@@ -72,7 +72,6 @@ async function signSessionToken({ user, runtimeConfig, signingSecret }) {
     storeId: user.store_id != null ? String(user.store_id) : undefined,
     storeRole: user.role,
     username: user.username ? String(user.username).toLowerCase() : undefined,
-    ...(user.email ? { email: String(user.email).toLowerCase() } : {}),
   })
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .setSubject(String(user.user_id))
@@ -118,9 +117,9 @@ function resolveAuthDbClient(runtimeConfig, { supabaseClient = null, mysqlPool =
 }
 
 /**
- * Username + salted scrypt password authentication, 3-step Gmail SMTP
- * verification-code password reset, and 5-attempt / 3-minute (`03:00`) lockout
- * enforcement backed by `users` & `store`.
+ * Username + salted scrypt password authentication, 3-step Security Question
+ * password reset, and 5-attempt / 3-minute (`03:00`) lockout enforcement
+ * backed by `users` & `store`.
  */
 export function createOtpAuthRouter(
   runtimeConfig = {},
@@ -129,7 +128,6 @@ export function createOtpAuthRouter(
     supabaseClient = null,
     mysqlPool = null,
     dbClient: dbClientOverride = null,
-    emailSender = null,
     dualDbSync = null,
   } = {},
 ) {
@@ -143,14 +141,10 @@ export function createOtpAuthRouter(
   const signingSecret = hasValidProductionSecret ? configuredSecret : (configuredSecret || fallbackSecret)
   const resetTokenSecret = hasValidProductionSecret ? configuredSecret : (configuredSecret || fallbackSecret)
 
-  const dispatchResetEmail = typeof emailSender === 'function'
-    ? emailSender
-    : ({ to, username, code }) => sendPasswordResetCodeEmail({ to, username, code, config: runtimeConfig })
-
   // Key: `${username}:${deviceScope}` -> { username, failedAttempts, lockedUntil, updatedAt }
   const loginLockouts = new Map()
-  // Key: normalized lowercase email -> { userId, username, email, codeHash, createdAt, lastSentAt, expiresAt, attempts, verifiedToken }
-  const resetCodes = new Map()
+  // Key: resetToken jti -> expiresAt
+  const consumedResetTokens = new Map()
 
   function pruneLockouts(now) {
     if (loginLockouts.size <= MAX_LOCKOUT_ENTRIES) return
@@ -163,11 +157,11 @@ export function createOtpAuthRouter(
     }
   }
 
-  function pruneResetCodes(now) {
-    if (resetCodes.size <= 500) return
-    for (const [entryKey, entry] of resetCodes.entries()) {
-      if (now > entry.expiresAt) {
-        resetCodes.delete(entryKey)
+  function pruneConsumedTokens(now) {
+    if (consumedResetTokens.size <= 500) return
+    for (const [jti, exp] of consumedResetTokens.entries()) {
+      if (now > exp) {
+        consumedResetTokens.delete(jti)
       }
     }
   }
@@ -369,7 +363,7 @@ export function createOtpAuthRouter(
 
       const { data: userRow, error: userErr } = await dbClient
         .from('users')
-        .select('user_id,store_id,username,email,mobile_number,first_name,last_name,profile_picture,role,status,password_hash,created_at,updated_at')
+        .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,password_hash,security_question,created_at,updated_at')
         .eq('username', username)
         .maybeSingle()
 
@@ -433,8 +427,9 @@ export function createOtpAuthRouter(
         return res.status(503).json({ error: 'SIGNUP_UNAVAILABLE', message: 'Store registration is not configured on this server.' })
       }
       const username = normalizeUsername(req.body?.username)
-      const email = normalizeEmail(req.body?.email)
       const password = String(req.body?.password ?? '')
+      const securityQuestion = normalizeSecurityQuestion(req.body?.securityQuestion ?? req.body?.security_question)
+      const securityAnswer = normalizeSecurityAnswer(req.body?.securityAnswer ?? req.body?.security_answer)
       const storeName = String(req.body?.storeName || '').trim().slice(0, 160)
       const firstName = String(req.body?.firstName || '').trim().slice(0, 60)
       const lastName = String(req.body?.lastName || '').trim().slice(0, 60)
@@ -446,35 +441,32 @@ export function createOtpAuthRouter(
       if (!username) {
         return res.status(400).json({ error: 'INVALID_USERNAME', message: 'Username must be 3 to 12 English letters and numbers only.' })
       }
-      if (!email) {
-        return res.status(400).json({ error: 'INVALID_EMAIL', message: 'Enter a valid email address.' })
-      }
       if (!isValidPassword(password)) {
         return res.status(400).json({ error: 'INVALID_PASSWORD', message: 'Password must be at least 6 characters and combine English letters and numbers.' })
+      }
+      if (!securityQuestion) {
+        return res.status(400).json({ error: 'INVALID_SECURITY_QUESTION', message: 'Choose or enter a security question (at least 5 characters).' })
+      }
+      if (!securityAnswer) {
+        return res.status(400).json({ error: 'INVALID_SECURITY_ANSWER', message: 'Enter a security answer (at least 2 characters).' })
       }
       if (!storeName || !firstName || !lastName) {
         return res.status(400).json({ error: 'MISSING_PROFILE_FIELDS', message: 'Store name, first name, and last name are required.' })
       }
 
-      const [existingUser, existingEmail] = await Promise.all([
-        dbClient.from('users').select('user_id').eq('username', username).maybeSingle(),
-        dbClient.from('users').select('user_id').eq('email', email).maybeSingle(),
-      ])
-      if (existingUser.error || existingEmail.error) {
-        const dbErr = existingUser.error || existingEmail.error
+      const existingUser = await dbClient.from('users').select('user_id').eq('username', username).maybeSingle()
+      if (existingUser.error) {
         return res.status(500).json({
           error: 'REGISTRATION_LOOKUP_FAILED',
-          message: dbErr?.message || 'Could not verify account availability.',
+          message: existingUser.error?.message || 'Could not verify username availability.',
         })
       }
       if (existingUser.data) {
         return res.status(409).json({ error: 'USERNAME_TAKEN', message: 'Username is already taken.' })
       }
-      if (existingEmail.data) {
-        return res.status(409).json({ error: 'EMAIL_TAKEN', message: 'Email address is already registered.' })
-      }
 
       const passwordHash = hashPasswordScrypt(password)
+      const securityAnswerHash = hashSecurityAnswer(securityAnswer)
       const nowIso = new Date(clock()).toISOString()
 
       const userInsert = await dbClient
@@ -482,13 +474,14 @@ export function createOtpAuthRouter(
         .insert({
           store_id: null,
           username,
-          email,
           mobile_number: null,
           first_name: firstName,
           last_name: lastName,
           role: 'owner',
           status: 'active',
           password_hash: passwordHash,
+          security_question: securityQuestion,
+          security_answer_hash: securityAnswerHash,
           pin_hash_hex: null,
           created_at: nowIso,
           updated_at: nowIso,
@@ -498,10 +491,6 @@ export function createOtpAuthRouter(
 
       if (userInsert.error || !userInsert.data) {
         if (userInsert.error?.code === '23505' || userInsert.error?.code === 'ER_DUP_ENTRY') {
-          const msg = String(userInsert.error?.message || '')
-          if (/email/i.test(msg)) {
-            return res.status(409).json({ error: 'EMAIL_TAKEN', message: 'Email address is already registered.' })
-          }
           return res.status(409).json({ error: 'USERNAME_TAKEN', message: 'Username is already taken.' })
         }
         return res.status(500).json({
@@ -531,7 +520,7 @@ export function createOtpAuthRouter(
         .single()
 
       if (storeInsert.error || !storeInsert.data) {
-        await dbClient.from('users').delete().eq('user_id', createdUser.user_id).catch(() => {})
+        await Promise.resolve(dbClient.from('users').delete().eq('user_id', createdUser.user_id)).catch(() => {})
         return res.status(500).json({
           error: 'STORE_CREATE_FAILED',
           message: storeInsert.error?.message || 'Could not create store record.',
@@ -550,8 +539,8 @@ export function createOtpAuthRouter(
         .single()
 
       if (userUpdate.error) {
-        await dbClient.from('store').delete().eq('store_id', createdStore.store_id).catch(() => {})
-        await dbClient.from('users').delete().eq('user_id', createdUser.user_id).catch(() => {})
+        await Promise.resolve(dbClient.from('store').delete().eq('store_id', createdStore.store_id)).catch(() => {})
+        await Promise.resolve(dbClient.from('users').delete().eq('user_id', createdUser.user_id)).catch(() => {})
         return res.status(500).json({
           error: 'USER_LINK_FAILED',
           message: userUpdate.error?.message || 'Could not link owner user account to store.',
@@ -585,162 +574,156 @@ export function createOtpAuthRouter(
   router.post('/auth/signup', limiter, handleSignUp)
   router.post('/auth/mobile/signup', limiter, handleSignUp)
 
-  // Step 1 of 3: Send 6-digit password reset code via Gmail SMTP
-  router.post('/auth/forgot-password/send-code', limiter, async (req, res, next) => {
+  // Step 1 of 3: Fetch Security Question for username (without exposing hash)
+  router.post('/auth/forgot-password/question', limiter, async (req, res, next) => {
     try {
       if (!dbClient) {
         return res.status(503).json({ error: 'AUTH_UNAVAILABLE', message: 'Password reset service is not configured on this server.' })
       }
-      const email = normalizeEmail(req.body?.email)
-      if (!email) {
-        return res.status(400).json({ error: 'INVALID_EMAIL', message: 'Enter a valid email address.' })
+      const username = normalizeUsername(req.body?.username)
+      if (!username) {
+        return res.status(400).json({ error: 'INVALID_USERNAME', message: 'Username must be 3 to 12 English letters and numbers only.' })
       }
 
       const now = clock()
-      const existingEntry = resetCodes.get(email)
-      if (existingEntry && now - existingEntry.lastSentAt < RESET_RESEND_COOLDOWN_MS) {
-        const retryAfterSeconds = Math.ceil((RESET_RESEND_COOLDOWN_MS - (now - existingEntry.lastSentAt)) / 1000)
+      const { state } = getLockoutRecord(username, req.body?.deviceId, now)
+      if (state.lockedUntil && now < state.lockedUntil) {
+        const payload = buildLockoutPayload(state, now)
         return res.status(429).json({
-          error: 'RESEND_COOLDOWN',
-          retryAfterSeconds,
-          message: `Please wait ${retryAfterSeconds}s before requesting another code.`,
+          error: 'LOCKED_OUT',
+          username,
+          ...payload,
+          message: `Too many failed attempts. Try again in ${payload.formattedCountdown}.`,
         })
       }
 
       const { data: userRow, error: userErr } = await dbClient
         .from('users')
-        .select('user_id,username,email,status')
-        .eq('email', email)
+        .select('user_id,username,status,security_question,security_answer_hash')
+        .eq('username', username)
         .maybeSingle()
 
       if (userErr) {
-        return res.status(500).json({ error: 'EMAIL_LOOKUP_FAILED', message: userErr.message || 'Could not verify email address.' })
+        return res.status(500).json({ error: 'LOOKUP_FAILED', message: userErr.message || 'Could not look up username.' })
       }
       if (!userRow) {
-        return res.status(404).json({ error: 'EMAIL_NOT_FOUND', message: 'No account found with that email address.' })
+        return res.status(404).json({ error: 'USER_NOT_FOUND', message: 'No account found with that username.' })
       }
       if (userRow.status !== 'active') {
         return res.status(403).json({ error: 'ACCOUNT_DISABLED', message: 'This account is disabled. Contact your Store Owner.' })
       }
-
-      const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
-      const codeHash = hashPasswordScrypt(code)
-      pruneResetCodes(now)
-      resetCodes.set(email, {
-        userId: userRow.user_id,
-        username: userRow.username ? String(userRow.username).toLowerCase() : '',
-        email,
-        codeHash,
-        createdAt: now,
-        lastSentAt: now,
-        expiresAt: now + RESET_CODE_TTL_MS,
-        attempts: 0,
-        verifiedToken: null,
-      })
-
-      try {
-        await dispatchResetEmail({
-          to: email,
-          username: userRow.username || '',
-          code,
-        })
-      } catch (mailError) {
-        resetCodes.delete(email)
-        const status = mailError?.statusCode === 503 ? 503 : 502
-        return res.status(status).json({
-          error: mailError?.code || 'EMAIL_DELIVERY_FAILED',
-          message: mailError?.code === 'SMTP_NOT_CONFIGURED'
-            ? mailError.message
-            : 'Could not send verification email right now. Please try again.',
+      const question = normalizeSecurityQuestion(userRow.security_question)
+      if (!question || !userRow.security_answer_hash) {
+        return res.status(400).json({
+          error: 'NO_SECURITY_QUESTION',
+          message: 'No security question is set for this account. Ask your Store Owner or contact support.',
         })
       }
 
       return res.json({
-        sent: true,
-        email,
-        cooldownSeconds: Math.round(RESET_RESEND_COOLDOWN_MS / 1000),
-        expiresInSeconds: Math.round(RESET_CODE_TTL_MS / 1000),
+        username,
+        securityQuestion: question,
       })
     } catch (error) {
       return next(error)
     }
   })
 
-  // Step 2 of 3: Verify the 6-digit email code (max 5 attempts)
-  router.post('/auth/forgot-password/verify-code', limiter, (req, res, next) => {
+  // Step 2 of 3: Verify Security Answer with 5-attempt / 3-minute (03:00) lockout
+  router.post('/auth/forgot-password/verify-answer', limiter, async (req, res, next) => {
     try {
-      const email = normalizeEmail(req.body?.email)
-      const code = String(req.body?.code ?? '').trim()
-      if (!email) {
-        return res.status(400).json({ error: 'INVALID_EMAIL', message: 'Enter a valid email address.' })
+      if (!dbClient) {
+        return res.status(503).json({ error: 'AUTH_UNAVAILABLE', message: 'Password reset service is not configured on this server.' })
       }
-      if (!/^\d{6}$/.test(code)) {
-        return res.status(400).json({ error: 'INVALID_CODE', message: 'Enter the 6-digit verification code sent to your email.' })
+      const username = normalizeUsername(req.body?.username)
+      const answerRaw = req.body?.securityAnswer ?? req.body?.answer ?? ''
+      if (!username) {
+        return res.status(400).json({ error: 'INVALID_USERNAME', message: 'Username must be 3 to 12 English letters and numbers only.' })
+      }
+      if (!normalizeSecurityAnswer(answerRaw)) {
+        return res.status(400).json({ error: 'INVALID_SECURITY_ANSWER', message: 'Enter your security answer (at least 2 characters).' })
       }
 
-      const entry = resetCodes.get(email)
       const now = clock()
-      if (!entry || now > entry.expiresAt) {
-        resetCodes.delete(email)
-        return res.status(400).json({ error: 'CODE_EXPIRED', message: 'Verification code expired or not found. Request a new code.' })
-      }
-      if (entry.attempts >= RESET_MAX_ATTEMPTS) {
-        resetCodes.delete(email)
-        return res.status(429).json({ error: 'TOO_MANY_ATTEMPTS', message: 'Too many invalid code attempts. Request a new code.' })
-      }
-
-      if (!verifyPasswordScrypt(code, entry.codeHash)) {
-        entry.attempts += 1
-        resetCodes.set(email, entry)
-        const remaining = RESET_MAX_ATTEMPTS - entry.attempts
-        if (remaining <= 0) {
-          resetCodes.delete(email)
-          return res.status(429).json({ error: 'TOO_MANY_ATTEMPTS', message: 'Too many invalid code attempts. Request a new code.' })
-        }
-        return res.status(401).json({
-          error: 'CODE_MISMATCH',
-          remainingAttempts: remaining,
-          message: `Incorrect verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+      const { key, state } = getLockoutRecord(username, req.body?.deviceId, now)
+      if (state.lockedUntil && now < state.lockedUntil) {
+        const payload = buildLockoutPayload(state, now)
+        return res.status(429).json({
+          verified: false,
+          username,
+          ...payload,
+          message: `Too many failed attempts. Try again in ${payload.formattedCountdown}.`,
         })
       }
 
+      const { data: userRow, error: userErr } = await dbClient
+        .from('users')
+        .select('user_id,username,status,security_question,security_answer_hash')
+        .eq('username', username)
+        .maybeSingle()
+
+      if (userErr) {
+        return res.status(500).json({ error: 'LOOKUP_FAILED', message: userErr.message || 'Could not look up username.' })
+      }
+      if (!userRow) {
+        return res.status(404).json({ error: 'USER_NOT_FOUND', message: 'No account found with that username.' })
+      }
+      if (userRow.status !== 'active') {
+        return res.status(403).json({ error: 'ACCOUNT_DISABLED', message: 'This account is disabled. Contact your Store Owner.' })
+      }
+      if (!userRow.security_answer_hash) {
+        return res.status(400).json({ error: 'NO_SECURITY_QUESTION', message: 'No security question is set for this account.' })
+      }
+
+      if (!verifySecurityAnswer(answerRaw, userRow.security_answer_hash)) {
+        const failure = recordFailedAttempt({ key, state, username, now })
+        const body = {
+          ...failure.body,
+          error: failure.status === 429 ? 'LOCKED_OUT' : 'ANSWER_MISMATCH',
+          message: failure.status === 429
+            ? `Too many incorrect answers. Try again in ${failure.body.formattedCountdown}.`
+            : `Incorrect security answer. ${failure.body.remainingAttempts} attempt${failure.body.remainingAttempts === 1 ? '' : 's'} remaining.`,
+        }
+        return res.status(failure.status).json(body)
+      }
+
+      clearAllLockoutsForUser(username)
       const resetToken = createSignedResetToken(
         {
-          sub: email,
-          uid: String(entry.userId),
-          purpose: 'password_reset',
+          sub: username,
+          uid: String(userRow.user_id),
+          jti: randomUUID(),
+          purpose: 'security_question_reset',
           iat: now,
-          exp: now + RESET_CODE_TTL_MS,
+          exp: now + RESET_TOKEN_TTL_MS,
         },
         resetTokenSecret,
       )
-      entry.verifiedToken = resetToken
-      resetCodes.set(email, entry)
 
       return res.json({
         verified: true,
-        email,
+        username,
         resetToken,
-        expiresInSeconds: Math.round(RESET_CODE_TTL_MS / 1000),
+        expiresInSeconds: Math.round(RESET_TOKEN_TTL_MS / 1000),
       })
     } catch (error) {
       return next(error)
     }
   })
 
-  // Step 3 of 3: Verify token/code and update password_hash
+  // Step 3 of 3: Verify resetToken (or direct securityAnswer) and save new password_hash
   router.post('/auth/forgot-password/reset', limiter, async (req, res, next) => {
     try {
       if (!dbClient) {
         return res.status(503).json({ error: 'AUTH_UNAVAILABLE', message: 'Password reset service is not configured on this server.' })
       }
-      const email = normalizeEmail(req.body?.email)
-      const code = String(req.body?.code ?? '').trim()
+      const username = normalizeUsername(req.body?.username)
       const resetToken = String(req.body?.resetToken ?? '').trim()
+      const answerRaw = req.body?.securityAnswer ?? req.body?.answer ?? ''
       const newPassword = String(req.body?.newPassword ?? '')
 
-      if (!email) {
-        return res.status(400).json({ error: 'INVALID_EMAIL', message: 'Enter a valid email address.' })
+      if (!username) {
+        return res.status(400).json({ error: 'INVALID_USERNAME', message: 'Username must be 3 to 12 English letters and numbers only.' })
       }
       if (!isValidPassword(newPassword)) {
         return res.status(400).json({
@@ -750,23 +733,60 @@ export function createOtpAuthRouter(
       }
 
       const now = clock()
-      const entry = resetCodes.get(email)
-      if (!entry || now > entry.expiresAt) {
-        resetCodes.delete(email)
-        return res.status(401).json({ error: 'RESET_EXPIRED', message: 'Verification session expired. Request a new code.' })
+      pruneConsumedTokens(now)
+
+      const { data: userRow, error: userErr } = await dbClient
+        .from('users')
+        .select('user_id,store_id,username,status,security_answer_hash')
+        .eq('username', username)
+        .maybeSingle()
+
+      if (userErr) {
+        return res.status(500).json({ error: 'LOOKUP_FAILED', message: userErr.message || 'Could not look up username.' })
+      }
+      if (!userRow) {
+        return res.status(404).json({ error: 'USER_NOT_FOUND', message: 'No account found with that username.' })
+      }
+      if (userRow.status !== 'active') {
+        return res.status(403).json({ error: 'ACCOUNT_DISABLED', message: 'This account is disabled. Contact your Store Owner.' })
       }
 
       const tokenPayload = resetToken ? verifySignedResetToken(resetToken, resetTokenSecret, now) : null
       const tokenValid = Boolean(
         tokenPayload
-        && tokenPayload.sub === email
-        && tokenPayload.purpose === 'password_reset'
-        && entry.verifiedToken === resetToken,
+        && tokenPayload.sub === username
+        && String(tokenPayload.uid) === String(userRow.user_id)
+        && tokenPayload.purpose === 'security_question_reset'
+        && (!tokenPayload.jti || !consumedResetTokens.has(tokenPayload.jti)),
       )
-      const codeValid = /^\d{6}$/.test(code) && verifyPasswordScrypt(code, entry.codeHash)
 
-      if (!tokenValid && !codeValid) {
-        return res.status(401).json({ error: 'RESET_UNAUTHORIZED', message: 'Email verification is invalid or expired.' })
+      let answerValid = false
+      if (!tokenValid && answerRaw) {
+        const { key, state } = getLockoutRecord(username, req.body?.deviceId, now)
+        if (state.lockedUntil && now < state.lockedUntil) {
+          const payload = buildLockoutPayload(state, now)
+          return res.status(429).json({
+            verified: false,
+            username,
+            ...payload,
+            message: `Too many incorrect answers. Try again in ${payload.formattedCountdown}.`,
+          })
+        }
+        answerValid = Boolean(userRow.security_answer_hash && verifySecurityAnswer(answerRaw, userRow.security_answer_hash))
+        if (!answerValid) {
+          const failure = recordFailedAttempt({ key, state, username, now })
+          return res.status(failure.status).json({
+            ...failure.body,
+            error: 'RESET_UNAUTHORIZED',
+            message: failure.status === 429
+              ? `Too many incorrect answers. Try again in ${failure.body.formattedCountdown}.`
+              : 'Security answer is incorrect.',
+          })
+        }
+      }
+
+      if (!tokenValid && !answerValid) {
+        return res.status(401).json({ error: 'RESET_UNAUTHORIZED', message: 'Security verification is invalid or expired.' })
       }
 
       const passwordHash = hashPasswordScrypt(newPassword)
@@ -776,7 +796,7 @@ export function createOtpAuthRouter(
           password_hash: passwordHash,
           updated_at: new Date(now).toISOString(),
         })
-        .eq('user_id', entry.userId)
+        .eq('user_id', userRow.user_id)
 
       if (updated.error) {
         return res.status(500).json({
@@ -785,14 +805,95 @@ export function createOtpAuthRouter(
         })
       }
 
-      clearAllLockoutsForUser(entry.username)
-      resetCodes.delete(email)
-      await dualDbSync?.mirrorStoreActivity({ entityType: 'user' }).catch(() => {})
+      if (tokenPayload?.jti) {
+        consumedResetTokens.set(tokenPayload.jti, tokenPayload.exp)
+      }
+      clearAllLockoutsForUser(username)
+      await dualDbSync?.mirrorStoreActivity({ storeId: userRow.store_id ?? null, entityType: 'user' }).catch(() => {})
 
       return res.json({
         ok: true,
         reset: true,
-        email,
+        username,
+      })
+    } catch (error) {
+      return next(error)
+    }
+  })
+
+  // Authenticated profile security question + answer update
+  router.patch('/auth/security', limiter, async (req, res, next) => {
+    try {
+      if (!dbClient) {
+        return res.status(503).json({ error: 'AUTH_UNAVAILABLE', message: 'Security settings service is unavailable.' })
+      }
+      const authHeader = String(req.get('authorization') || '')
+      const token = /^Bearer\s+(.+)$/i.exec(authHeader)?.[1]?.trim() || ''
+      if (!token) {
+        return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Sign in again to update your security question.' })
+      }
+      let subject = null
+      try {
+        const verified = await jwtVerify(token, new TextEncoder().encode(signingSecret))
+        subject = verified?.payload?.sub || null
+      } catch {
+        subject = null
+      }
+      if (!subject) {
+        return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Your session is invalid or expired. Sign in again.' })
+      }
+
+      const currentPassword = String(req.body?.currentPassword ?? '')
+      const securityQuestion = normalizeSecurityQuestion(req.body?.securityQuestion ?? req.body?.security_question)
+      const securityAnswer = normalizeSecurityAnswer(req.body?.securityAnswer ?? req.body?.security_answer)
+
+      if (!currentPassword) {
+        return res.status(400).json({ error: 'INVALID_PASSWORD', message: 'Enter your current password to confirm this change.' })
+      }
+      if (!securityQuestion) {
+        return res.status(400).json({ error: 'INVALID_SECURITY_QUESTION', message: 'Choose or enter a security question (at least 5 characters).' })
+      }
+      if (!securityAnswer) {
+        return res.status(400).json({ error: 'INVALID_SECURITY_ANSWER', message: 'Enter a security answer (at least 2 characters).' })
+      }
+
+      const { data: userRow, error: userErr } = await dbClient
+        .from('users')
+        .select('user_id,store_id,username,password_hash,status')
+        .eq('user_id', dbId(subject))
+        .maybeSingle()
+
+      if (userErr || !userRow) {
+        return res.status(userErr ? 500 : 404).json({ error: 'ACCOUNT_NOT_FOUND', message: 'Account not found.' })
+      }
+      if (!verifyPasswordScrypt(currentPassword, userRow.password_hash)) {
+        return res.status(401).json({ error: 'INVALID_PASSWORD', message: 'Current password is incorrect.' })
+      }
+
+      const nowIso = new Date(clock()).toISOString()
+      const { data: updated, error: updateErr } = await dbClient
+        .from('users')
+        .update({
+          security_question: securityQuestion,
+          security_answer_hash: hashSecurityAnswer(securityAnswer),
+          updated_at: nowIso,
+        })
+        .eq('user_id', dbId(subject))
+        .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
+        .single()
+
+      if (updateErr || !updated) {
+        return res.status(500).json({
+          error: 'SECURITY_UPDATE_FAILED',
+          message: updateErr?.message || 'Could not update your security question.',
+        })
+      }
+
+      await dualDbSync?.mirrorStoreActivity({ storeId: userRow.store_id ?? null, entityType: 'user' }).catch(() => {})
+      return res.json({
+        ok: true,
+        securityQuestion: updated.security_question || securityQuestion,
+        user: sanitizeUserRow(updated),
       })
     } catch (error) {
       return next(error)

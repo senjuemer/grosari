@@ -156,8 +156,8 @@ export default function Header({
     }
   }
 
-  const initials = userProfile?.initials || (formatFullName(user) || user?.email || 'U').slice(0, 2).toUpperCase()
-  const profileDisplayName = userProfile?.displayName || formatFullName(user) || user?.mobileNumber || user?.email || 'User'
+  const initials = userProfile?.initials || (formatFullName(user) || user?.username || 'U').slice(0, 2).toUpperCase()
+  const profileDisplayName = userProfile?.displayName || formatFullName(user) || (user?.username ? `@${user.username}` : '') || user?.mobileNumber || 'User'
   return <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
     <div className="flex h-[100px] items-center gap-2 px-3 lg:h-[104px] lg:px-8">
       <div className="flex min-w-0 flex-1 items-center lg:hidden">

@@ -1,8 +1,16 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 
 export const USERNAME_REGEX = /^[a-zA-Z0-9]{3,12}$/
-export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d!@#$%^&*()_+\-=.]{6,64}$/
+
+export const SECURITY_QUESTIONS = Object.freeze([
+  'What was the name of your first sari-sari store or childhood pet?',
+  'What is the name of the barangay or street where you grew up?',
+  "What is your mother's maiden middle or last name?",
+  'What was the name of your elementary school?',
+  'What is your favorite Filipino dish?',
+  'What city or municipality were you born in?',
+])
 
 /**
  * Normalizes a username by trimming whitespace and lowercasing so login lookups
@@ -18,22 +26,37 @@ export function isValidUsername(input) {
   return USERNAME_REGEX.test(String(input ?? '').trim())
 }
 
-/**
- * Normalizes an email address by trimming whitespace and lowercasing.
- * Returns `null` if invalid.
- */
-export function normalizeEmail(input) {
-  const raw = String(input ?? '').trim().toLowerCase()
-  if (!raw || raw.length > 254 || !EMAIL_REGEX.test(raw)) return null
-  return raw
-}
-
-export function isValidEmail(input) {
-  return normalizeEmail(input) !== null
-}
-
 export function isValidPassword(password) {
   return PASSWORD_REGEX.test(String(password ?? ''))
+}
+
+/**
+ * Normalizes a security question (5 to 200 non-empty characters).
+ * Returns `null` if invalid.
+ */
+export function normalizeSecurityQuestion(input) {
+  const clean = String(input ?? '').trim().replace(/\s+/g, ' ')
+  if (clean.length < 5 || clean.length > 200) return null
+  return clean
+}
+
+export function isValidSecurityQuestion(input) {
+  return normalizeSecurityQuestion(input) !== null
+}
+
+/**
+ * Normalizes a security answer by trimming, collapsing internal whitespace,
+ * and lowercasing so minor spacing or capitalization differences do not lock
+ * users out of password recovery. Requires at least 2 characters.
+ */
+export function normalizeSecurityAnswer(input) {
+  const clean = String(input ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+  if (clean.length < 2 || clean.length > 200) return null
+  return clean
+}
+
+export function isValidSecurityAnswer(input) {
+  return normalizeSecurityAnswer(input) !== null
 }
 
 /**
@@ -47,8 +70,8 @@ export function hashPasswordScrypt(secret) {
 }
 
 /**
- * Verifies a plaintext password or OTP code against a stored `scrypt$salt$key`
- * hash using constant-time buffer comparison (`crypto.timingSafeEqual`).
+ * Verifies a plaintext secret against a stored `scrypt$salt$key` hash using
+ * constant-time buffer comparison (`crypto.timingSafeEqual`).
  */
 export function verifyPasswordScrypt(secret, storedHash) {
   const raw = String(storedHash || '').trim()
@@ -65,4 +88,18 @@ export function verifyPasswordScrypt(secret, storedHash) {
   } catch {
     return false
   }
+}
+
+export function hashSecurityAnswer(answer) {
+  const normalized = normalizeSecurityAnswer(answer)
+  if (!normalized) {
+    throw new Error('Security answer must be at least 2 characters.')
+  }
+  return hashPasswordScrypt(normalized)
+}
+
+export function verifySecurityAnswer(answer, storedHash) {
+  const normalized = normalizeSecurityAnswer(answer)
+  if (!normalized) return false
+  return verifyPasswordScrypt(normalized, storedHash)
 }

@@ -3,7 +3,8 @@ import { createSecureUuid } from '../database/localScope'
 import { isLocalOnlyMode, supabase } from './supabase'
 import {
   isValidPassword,
-  normalizeEmail,
+  normalizeSecurityAnswer,
+  normalizeSecurityQuestion,
   normalizeUsername,
 } from '../utils/authCredentials'
 import { buildFullName, formatFullName, normalizeNamePart } from '../utils/name'
@@ -110,11 +111,11 @@ function mapBackendUserProfile(userRow, storeRow = null) {
   const storeId = userRow.store_id != null ? String(userRow.store_id) : null
   const storeName = storeRow?.store_name || 'Grosari Store'
   const username = normalizeUsername(userRow.username) || (userRow.username ? String(userRow.username).trim().toLowerCase() : '')
-  const email = normalizeEmail(userRow.email) || (userRow.email ? String(userRow.email).trim().toLowerCase() : '')
+  const securityQuestion = userRow.security_question ? String(userRow.security_question).trim() : (userRow.securityQuestion ? String(userRow.securityQuestion).trim() : null)
   return {
     id: String(userRow.user_id ?? userRow.id),
     username,
-    email,
+    ...(securityQuestion ? { securityQuestion } : {}),
     firstName,
     lastName,
     displayName: formatFullName({ firstName, lastName }),
@@ -432,12 +433,12 @@ export async function verifyPasswordVerifier(secret, stored) {
 
 export async function saveOfflineUserCredential({
   username,
-  email = '',
   password,
+  securityQuestion = null,
+  securityAnswer = null,
   userProfile,
 }) {
   const normalized = normalizeUsername(username)
-  const normalizedEmail = email ? normalizeEmail(email) : (normalizeEmail(userProfile?.email) || '')
   if (!normalized) throw new Error('Username must be 3 to 12 English letters and numbers only.')
   if (!isValidPassword(password)) {
     throw new Error('Password must be at least 6 characters and combine letters and numbers.')
@@ -446,12 +447,16 @@ export async function saveOfflineUserCredential({
     throw new Error('Verified store user profile is required to save offline access.')
   }
 
+  const existing = await db.localUserAuth.get(normalized).catch(() => null)
+  const cleanQuestion = normalizeSecurityQuestion(securityQuestion ?? userProfile?.securityQuestion ?? existing?.securityQuestion)
+  const cleanAnswer = normalizeSecurityAnswer(securityAnswer)
+  const answerVerifier = cleanAnswer ? await derivePasswordVerifier(cleanAnswer) : null
+
   const verifier = await derivePasswordVerifier(password)
   const nowIso = new Date().toISOString()
 
   await db.localUserAuth.put({
     username: normalized,
-    ...(normalizedEmail ? { email: normalizedEmail } : {}),
     userId: userProfile.id,
     storeId: userProfile.storeId,
     storeName: userProfile.storeName || 'Grosari Store',
@@ -460,6 +465,12 @@ export async function saveOfflineUserCredential({
     firstName: normalizeNamePart(userProfile.firstName),
     lastName: normalizeNamePart(userProfile.lastName),
     displayName: formatFullName(userProfile),
+    ...(cleanQuestion ? { securityQuestion: cleanQuestion } : {}),
+    ...(answerVerifier
+      ? { securityAnswerHash: answerVerifier.encoded }
+      : existing?.securityAnswerHash
+        ? { securityAnswerHash: existing.securityAnswerHash }
+        : {}),
     status: 'active',
     avatarPath: userProfile.avatarPath || null,
     passwordHash: verifier.encoded,
@@ -478,7 +489,6 @@ export async function updateLocalOwnerProfile({
   lastName,
   displayName,
   username,
-  email,
 } = {}) {
   if (!user?.offlineAuthenticated && !user?.apiAuthenticated) {
     throw new Error('An active store owner session is required.')
@@ -497,10 +507,6 @@ export async function updateLocalOwnerProfile({
   if (username !== undefined && !nextUsername) {
     throw new Error('Username must be 3 to 12 English letters and numbers only.')
   }
-  const nextEmail = email !== undefined ? normalizeEmail(email) : (normalizeEmail(user.email) || '')
-  if (email !== undefined && email && !nextEmail) {
-    throw new Error('Enter a valid email address.')
-  }
 
   const currentKey = normalizeUsername(user.username)
   const current = currentKey ? await db.localUserAuth.get(currentKey).catch(() => null) : null
@@ -509,7 +515,6 @@ export async function updateLocalOwnerProfile({
     const updated = {
       ...current,
       username: nextUsername || current.username,
-      ...(nextEmail ? { email: nextEmail } : {}),
       displayName: cleanName,
       firstName: hasNameParts ? cleanFirstName : current.firstName,
       lastName: hasNameParts ? cleanLastName : current.lastName,
@@ -545,11 +550,11 @@ export async function updateLocalOwnerProfile({
   return {
     id: user.id,
     username: nextUsername || user.username || '',
-    email: nextEmail || user.email || '',
     displayName: cleanName,
     firstName: hasNameParts ? cleanFirstName : (user.firstName || ''),
     lastName: hasNameParts ? cleanLastName : (user.lastName || ''),
     avatarPath: user.avatarPath || null,
+    ...(user.securityQuestion ? { securityQuestion: user.securityQuestion } : {}),
     storeId: user.storeId,
     storeName: user.storeName,
     storeRole: user.storeRole,
@@ -698,11 +703,11 @@ export async function verifyOfflinePasswordLogin({
   return {
     id: record.userId,
     username: normalized,
-    email: record.email || '',
     firstName: normalizeNamePart(record.firstName),
     lastName: normalizeNamePart(record.lastName),
     displayName,
     avatarPath: record.avatarPath || null,
+    securityQuestion: record.securityQuestion || null,
     role: record.role || (record.storeRole === 'owner' ? 'admin' : 'cashier'),
     storeRole: record.storeRole || 'cashier',
     storeId: record.storeId,
@@ -728,14 +733,16 @@ export async function signUpWithUsernamePassword({
   lastName,
   ownerFullName,
   username,
-  email,
   password,
+  securityQuestion,
+  securityAnswer,
   client = supabase,
   fetchImpl = globalThis.fetch,
   onStatusChange = null,
 } = {}) {
   const cleanUsername = normalizeUsername(username)
-  const cleanEmail = normalizeEmail(email)
+  const cleanQuestion = normalizeSecurityQuestion(securityQuestion)
+  const cleanAnswer = normalizeSecurityAnswer(securityAnswer)
   const cleanStoreName = normalizeNamePart(storeName)
   const cleanFirstName = normalizeNamePart(firstName)
   const cleanLastName = normalizeNamePart(lastName)
@@ -753,9 +760,14 @@ export async function signUpWithUsernamePassword({
     throw new Error('Owner first and last names are required.')
   }
   if (!cleanUsername) throw new Error('Username must be 3 to 12 English letters and numbers only.')
-  if (!cleanEmail) throw new Error('Enter a valid email address.')
   if (!isValidPassword(password)) {
     throw new Error('Password must be at least 6 characters and combine letters and numbers.')
+  }
+  if (!cleanQuestion) {
+    throw new Error('Select or enter a security question (at least 5 characters).')
+  }
+  if (!cleanAnswer) {
+    throw new Error('Enter a security answer (at least 2 characters).')
   }
 
   if (!isLocalOnlyMode()) {
@@ -774,8 +786,9 @@ export async function signUpWithUsernamePassword({
             firstName: cleanFirstName || cleanOwnerName.split(/\s+/)[0] || cleanOwnerName,
             lastName: cleanLastName || cleanOwnerName.split(/\s+/).slice(1).join(' ') || cleanOwnerName,
             username: cleanUsername,
-            email: cleanEmail,
             password,
+            securityQuestion: cleanQuestion,
+            securityAnswer: cleanAnswer,
           }),
         },
         { fetchImpl, onStatusChange },
@@ -795,11 +808,15 @@ export async function signUpWithUsernamePassword({
     }
     const token = data.token || data.session?.access_token || null
     if (token) setApiSessionToken(token)
-    const profile = mapBackendUserProfile({ ...data.user, email: data.user.email || cleanEmail }, data.store)
+    const profile = mapBackendUserProfile({
+      ...data.user,
+      security_question: data.user.security_question || cleanQuestion,
+    }, data.store)
     await saveOfflineUserCredential({
       username: cleanUsername,
-      email: cleanEmail,
       password,
+      securityQuestion: cleanQuestion,
+      securityAnswer: cleanAnswer,
       userProfile: profile,
     }).catch(() => {})
     return {
@@ -817,11 +834,12 @@ export async function signUpWithUsernamePassword({
   const localStoreId = createSecureUuid()
   const nowIso = new Date().toISOString()
   const passwordVerifier = await derivePasswordVerifier(password)
+  const answerVerifier = await derivePasswordVerifier(cleanAnswer)
 
   const profile = {
     id: localUserId,
     username: cleanUsername,
-    email: cleanEmail,
+    securityQuestion: cleanQuestion,
     displayName: cleanOwnerName,
     ...(cleanFirstName && cleanLastName ? { firstName: cleanFirstName, lastName: cleanLastName } : {}),
     storeId: localStoreId,
@@ -838,13 +856,8 @@ export async function signUpWithUsernamePassword({
       if (await db.localUserAuth.get(cleanUsername)) {
         throw new Error('Username is already taken.')
       }
-      const existingByEmail = await db.localUserAuth.where('email').equals(cleanEmail).first().catch(() => null)
-      if (existingByEmail) {
-        throw new Error('Email address is already registered.')
-      }
       await db.localUserAuth.add({
         username: cleanUsername,
-        email: cleanEmail,
         userId: localUserId,
         storeId: localStoreId,
         storeName: cleanStoreName,
@@ -852,6 +865,8 @@ export async function signUpWithUsernamePassword({
         role: 'admin',
         displayName: cleanOwnerName,
         ...(cleanFirstName && cleanLastName ? { firstName: cleanFirstName, lastName: cleanLastName } : {}),
+        securityQuestion: cleanQuestion,
+        securityAnswerHash: answerVerifier.encoded,
         status: 'active',
         passwordHash: passwordVerifier.encoded,
         saltHex: passwordVerifier.saltHex,
@@ -932,7 +947,6 @@ export async function loginWithUsernamePassword({
         const profile = mapBackendUserProfile(data.user, data.store)
         await saveOfflineUserCredential({
           username: normalized,
-          email: profile.email || '',
           password,
           userProfile: profile,
         }).catch(() => {})
@@ -964,91 +978,165 @@ export async function loginWithUsernamePassword({
 
 export const loginWithMobilePin = loginWithUsernamePassword
 
-// Step 1 of 3: Request 6-digit password reset verification code sent via Gmail
-export async function sendForgotPasswordCode({
-  email,
+// Step 1 of 3: Fetch account's Security Question by username
+export async function fetchForgotPasswordQuestion({
+  username,
+  deviceId = getAuthDeviceId(),
+  now = Date.now(),
   fetchImpl = globalThis.fetch,
   onStatusChange = null,
 } = {}) {
-  const cleanEmail = normalizeEmail(email)
-  if (!cleanEmail) throw new Error('Enter a valid email address.')
+  const cleanUsername = normalizeUsername(username)
+  if (!cleanUsername) throw new Error('Enter a valid username (3 to 12 English letters and numbers).')
+
+  const lockout = await getLoginLockoutStatus({ username: cleanUsername, deviceId, now })
+  if (lockout.locked) {
+    throw createLoginLockoutError({ lockedUntil: lockout.lockedUntil, now })
+  }
 
   if (isLocalOnlyMode()) {
-    const existing = await db.localUserAuth.where('email').equals(cleanEmail).first().catch(() => null)
-    if (!existing) throw new Error('No account found with that email address.')
-    throw new Error('Email verification reset requires internet access when online.')
+    const existing = await db.localUserAuth.get(cleanUsername).catch(() => null)
+    if (!existing) throw new Error('No account found with that username.')
+    if (!existing.securityQuestion || !existing.securityAnswerHash) {
+      throw new Error('No security question is set for this account.')
+    }
+    return { username: cleanUsername, securityQuestion: existing.securityQuestion }
   }
 
   const response = await authFetchWithColdStartWakeup(
-    '/api/auth/forgot-password/send-code',
+    '/api/auth/forgot-password/question',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: cleanEmail }),
+      body: JSON.stringify({ username: cleanUsername, deviceId }),
     },
     { fetchImpl, onStatusChange },
   )
   const data = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    throw Object.assign(new Error(data?.message || 'Unable to send verification code.'), {
-      retryAfterSeconds: data?.retryAfterSeconds,
-    })
+  if (response.status === 429 || data?.locked) {
+    const lockedUntil = Number(data?.lockedUntil) || (now + LOCKOUT_DURATION_MS)
+    writeStoredLockout(cleanUsername, deviceId, { failedAttempts: LOCKOUT_MAX_ATTEMPTS, lockedUntil, now })
+    throw createLoginLockoutError({ lockedUntil, now, message: data?.message })
+  }
+  if (!response.ok || !data?.securityQuestion) {
+    throw new Error(data?.message || 'Unable to look up security question.')
   }
   return {
-    sent: true,
-    email: data.email || cleanEmail,
-    cooldownSeconds: Number(data.cooldownSeconds || 60),
-    expiresInSeconds: Number(data.expiresInSeconds || 600),
+    username: data.username || cleanUsername,
+    securityQuestion: data.securityQuestion,
   }
 }
 
-// Step 2 of 3: Verify the 6-digit email verification code
-export async function verifyForgotPasswordCode({
-  email,
-  code,
+// Step 2 of 3: Verify Security Answer (with 5-attempt / 3-minute lockout)
+export async function verifyForgotPasswordAnswer({
+  username,
+  securityAnswer,
+  deviceId = getAuthDeviceId(),
+  now = Date.now(),
   fetchImpl = globalThis.fetch,
   onStatusChange = null,
 } = {}) {
-  const cleanEmail = normalizeEmail(email)
-  const cleanCode = String(code ?? '').trim()
-  if (!cleanEmail) throw new Error('Enter a valid email address.')
-  if (!/^\d{6}$/.test(cleanCode)) throw new Error('Enter the 6-digit verification code sent to your email.')
+  const cleanUsername = normalizeUsername(username)
+  const cleanAnswer = normalizeSecurityAnswer(securityAnswer)
+  if (!cleanUsername) throw new Error('Enter a valid username (3 to 12 English letters and numbers).')
+  if (!cleanAnswer) throw new Error('Enter your security answer (at least 2 characters).')
+
+  const lockout = await getLoginLockoutStatus({ username: cleanUsername, deviceId, now })
+  if (lockout.locked) {
+    throw createLoginLockoutError({ lockedUntil: lockout.lockedUntil, now })
+  }
+
+  if (isLocalOnlyMode()) {
+    const existing = await db.localUserAuth.get(cleanUsername).catch(() => null)
+    if (!existing) throw new Error('No account found with that username.')
+    const matched = await verifyPasswordVerifier(cleanAnswer, existing.securityAnswerHash)
+    if (!matched) {
+      const nextAttempts = (Number(lockout.failedAttempts || 0) || 0) + 1
+      const locked = nextAttempts >= LOCKOUT_MAX_ATTEMPTS
+      const lockedUntil = locked ? now + LOCKOUT_DURATION_MS : 0
+      writeStoredLockout(cleanUsername, deviceId, { failedAttempts: nextAttempts, lockedUntil, now })
+      await db.localUserAuth.update(cleanUsername, { failedAttempts: nextAttempts, lockedUntil }).catch(() => {})
+      if (locked) throw createLoginLockoutError({ lockedUntil, now })
+      const remaining = Math.max(1, LOCKOUT_MAX_ATTEMPTS - nextAttempts)
+      throw Object.assign(new Error(`Incorrect security answer. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`), {
+        failedAttempts: nextAttempts,
+        remainingAttempts: remaining,
+      })
+    }
+    clearStoredLockout(cleanUsername, deviceId)
+    await db.localUserAuth.update(cleanUsername, { failedAttempts: 0, lockedUntil: 0 }).catch(() => {})
+    return { verified: true, username: cleanUsername, resetToken: `offline:${cleanUsername}:${createSecureUuid()}` }
+  }
 
   const response = await authFetchWithColdStartWakeup(
-    '/api/auth/forgot-password/verify-code',
+    '/api/auth/forgot-password/verify-answer',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: cleanEmail, code: cleanCode }),
+      body: JSON.stringify({ username: cleanUsername, securityAnswer: cleanAnswer, deviceId }),
     },
     { fetchImpl, onStatusChange },
   )
   const data = await response.json().catch(() => ({}))
-  if (!response.ok || !data?.verified || !data?.resetToken) {
-    throw new Error(data?.message || 'Invalid verification code.')
+  if (response.status === 429 || data?.locked) {
+    const lockedUntil = Number(data?.lockedUntil) || (now + LOCKOUT_DURATION_MS)
+    writeStoredLockout(cleanUsername, deviceId, { failedAttempts: LOCKOUT_MAX_ATTEMPTS, lockedUntil, now })
+    throw createLoginLockoutError({ lockedUntil, now, message: data?.message })
   }
+  if (!response.ok || !data?.verified || !data?.resetToken) {
+    const failedAttempts = Number(data?.failedAttempts || lockout.failedAttempts + 1)
+    writeStoredLockout(cleanUsername, deviceId, { failedAttempts, lockedUntil: 0, now })
+    const remaining = Number(data?.remainingAttempts ?? Math.max(0, LOCKOUT_MAX_ATTEMPTS - failedAttempts))
+    throw Object.assign(new Error(data?.message || `Incorrect security answer. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`), {
+      failedAttempts,
+      remainingAttempts: remaining,
+    })
+  }
+  clearStoredLockout(cleanUsername, deviceId)
   return {
     verified: true,
-    email: data.email || cleanEmail,
+    username: data.username || cleanUsername,
     resetToken: data.resetToken,
   }
 }
 
-// Step 3 of 3: Reset password after code verification
-export async function resetPasswordWithEmailCode({
-  email,
-  code,
+// Step 3 of 3: Reset password after Security Question verification
+export async function resetPasswordWithSecurityAnswer({
+  username,
   resetToken,
+  securityAnswer = '',
   newPassword,
   deviceId = getAuthDeviceId(),
   fetchImpl = globalThis.fetch,
   onStatusChange = null,
 } = {}) {
-  const cleanEmail = normalizeEmail(email)
-  const cleanCode = String(code ?? '').trim()
-  if (!cleanEmail) throw new Error('Enter a valid email address.')
+  const cleanUsername = normalizeUsername(username)
+  const cleanAnswer = normalizeSecurityAnswer(securityAnswer)
+  if (!cleanUsername) throw new Error('Enter a valid username (3 to 12 English letters and numbers).')
   if (!isValidPassword(newPassword)) {
     throw new Error('New password must be at least 6 characters and combine letters and numbers.')
+  }
+
+  if (isLocalOnlyMode()) {
+    const existing = await db.localUserAuth.get(cleanUsername).catch(() => null)
+    if (!existing) throw new Error('No account found with that username.')
+    const validOfflineToken = typeof resetToken === 'string' && resetToken.startsWith(`offline:${cleanUsername}:`)
+    const validOfflineAnswer = cleanAnswer ? await verifyPasswordVerifier(cleanAnswer, existing.securityAnswerHash) : false
+    if (!validOfflineToken && !validOfflineAnswer) {
+      throw new Error('Security verification is invalid or expired.')
+    }
+    const passwordVerifier = await derivePasswordVerifier(newPassword)
+    clearStoredLockout(cleanUsername, deviceId)
+    await db.localUserAuth.update(cleanUsername, {
+      passwordHash: passwordVerifier.encoded,
+      saltHex: passwordVerifier.saltHex,
+      hashHex: passwordVerifier.hashHex,
+      iterations: passwordVerifier.iterations,
+      failedAttempts: 0,
+      lockedUntil: 0,
+      updatedAt: new Date().toISOString(),
+    })
+    return { ok: true, reset: true, username: cleanUsername }
   }
 
   const response = await authFetchWithColdStartWakeup(
@@ -1057,10 +1145,11 @@ export async function resetPasswordWithEmailCode({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: cleanEmail,
-        code: cleanCode,
+        username: cleanUsername,
         resetToken: String(resetToken || ''),
+        ...(cleanAnswer ? { securityAnswer: cleanAnswer } : {}),
         newPassword,
+        deviceId,
       }),
     },
     { fetchImpl, onStatusChange },
@@ -1070,7 +1159,7 @@ export async function resetPasswordWithEmailCode({
     throw new Error(data?.message || 'Could not update password.')
   }
 
-  const cached = await db.localUserAuth.where('email').equals(cleanEmail).first().catch(() => null)
+  const cached = await db.localUserAuth.get(cleanUsername).catch(() => null)
   if (cached) {
     clearStoredLockout(cached.username, deviceId)
     const passwordVerifier = await derivePasswordVerifier(newPassword)
@@ -1085,5 +1174,70 @@ export async function resetPasswordWithEmailCode({
     }).catch(() => {})
   }
 
-  return { ok: true, reset: true, email: cleanEmail }
+  return { ok: true, reset: true, username: cleanUsername }
+}
+
+export async function updateSecurityQuestion({
+  user,
+  currentPassword,
+  securityQuestion,
+  securityAnswer,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const cleanQuestion = normalizeSecurityQuestion(securityQuestion)
+  const cleanAnswer = normalizeSecurityAnswer(securityAnswer)
+  if (!String(currentPassword || '')) throw new Error('Enter your current password to confirm this change.')
+  if (!cleanQuestion) throw new Error('Select or enter a security question (at least 5 characters).')
+  if (!cleanAnswer) throw new Error('Enter a security answer (at least 2 characters).')
+
+  const cleanUsername = normalizeUsername(user?.username)
+
+  if (!isLocalOnlyMode() && getApiSessionToken()) {
+    const response = await fetchImpl(buildApiUrl('/api/auth/security'), {
+      method: 'PATCH',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getApiSessionToken()}`,
+      },
+      body: JSON.stringify({
+        currentPassword,
+        securityQuestion: cleanQuestion,
+        securityAnswer: cleanAnswer,
+      }),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || !data?.ok) {
+      throw new Error(data?.message || 'Could not update security question.')
+    }
+    if (cleanUsername) {
+      const cached = await db.localUserAuth.get(cleanUsername).catch(() => null)
+      if (cached) {
+        const answerVerifier = await derivePasswordVerifier(cleanAnswer)
+        await db.localUserAuth.update(cleanUsername, {
+          securityQuestion: cleanQuestion,
+          securityAnswerHash: answerVerifier.encoded,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {})
+      }
+    }
+    return {
+      ok: true,
+      securityQuestion: data.user?.security_question || cleanQuestion,
+    }
+  }
+
+  if (!cleanUsername) throw new Error('An active account username is required.')
+  const existing = await db.localUserAuth.get(cleanUsername).catch(() => null)
+  if (!existing) throw new Error('Account not found on this device.')
+  const validCurrent = await verifyPasswordVerifier(currentPassword, existing)
+  if (!validCurrent) throw new Error('Current password is incorrect.')
+
+  const answerVerifier = await derivePasswordVerifier(cleanAnswer)
+  await db.localUserAuth.update(cleanUsername, {
+    securityQuestion: cleanQuestion,
+    securityAnswerHash: answerVerifier.encoded,
+    updatedAt: new Date().toISOString(),
+  })
+  return { ok: true, securityQuestion: cleanQuestion }
 }

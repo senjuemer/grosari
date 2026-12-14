@@ -2,97 +2,131 @@ import { useEffect, useState } from 'react'
 import {
   ArrowLeft,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
   Lock,
-  Mail,
+  ShieldCheck,
+  UserRound,
 } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import { isValidEmail, isValidPassword, normalizeEmail } from '../utils/authCredentials'
+import { formatCountdownMMSS } from '../services/mobilePinAuth'
+import {
+  isValidPassword,
+  isValidSecurityAnswer,
+  isValidUsername,
+  normalizeSecurityAnswer,
+  normalizeUsername,
+  sanitizeUsernameInput,
+} from '../utils/authCredentials'
 
 export default function ForgotPassword() {
   const {
-    sendForgotPasswordCode,
-    verifyForgotPasswordCode,
-    resetPasswordWithEmailCode,
+    fetchForgotPasswordQuestion,
+    verifyForgotPasswordAnswer,
+    resetPasswordWithSecurityAnswer,
   } = useAuth()
   const navigate = useNavigate()
 
-  const [step, setStep] = useState(1) // 1: Email, 2: 6-digit Code, 3: New Password
-  const [emailInput, setEmailInput] = useState('')
-  const [codeInput, setCodeInput] = useState('')
+  const [step, setStep] = useState(1) // 1: Username, 2: Security Question & Answer, 3: New Password
+  const [usernameInput, setUsernameInput] = useState('')
+  const [securityQuestion, setSecurityQuestion] = useState('')
+  const [securityAnswer, setSecurityAnswer] = useState('')
+  const [showAnswer, setShowAnswer] = useState(false)
   const [resetToken, setResetToken] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showNewPassword, setShowNewPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
-  const [resendTimer, setResendTimer] = useState(0)
+  const [lockedUntil, setLockedUntil] = useState(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const [submitting, setSubmitting] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
   const [error, setError] = useState('')
 
+  const lockoutRemainingMs = lockedUntil ? Math.max(0, lockedUntil - nowMs) : 0
+  const isLocked = lockoutRemainingMs > 0
+
   useEffect(() => {
-    if (resendTimer <= 0) return undefined
+    if (!lockedUntil) return undefined
     const timer = setInterval(() => {
-      setResendTimer((prev) => (prev <= 1 ? 0 : prev - 1))
+      const current = Date.now()
+      setNowMs(current)
+      if (current >= lockedUntil) {
+        setLockedUntil(null)
+      }
     }, 1000)
     return () => clearInterval(timer)
-  }, [resendTimer])
+  }, [lockedUntil])
 
-  async function handleSendCode(event) {
+  async function handleFindAccount(event) {
     event?.preventDefault?.()
     setError('')
     setStatusMessage('')
-    const cleanEmail = normalizeEmail(emailInput)
-    if (!cleanEmail || !isValidEmail(emailInput)) {
-      return setError('Enter a valid email address.')
+    const cleanUsername = normalizeUsername(usernameInput)
+    if (!cleanUsername || !isValidUsername(usernameInput)) {
+      return setError('Enter your valid 3–12 character username.')
     }
 
     setSubmitting(true)
     try {
-      const outcome = await sendForgotPasswordCode({
-        email: cleanEmail,
+      const outcome = await fetchForgotPasswordQuestion({
+        username: cleanUsername,
         onStatusChange: (msg) => setStatusMessage(msg),
       })
-      setEmailInput(cleanEmail)
-      setResendTimer(Number(outcome?.cooldownSeconds || 60))
+      setUsernameInput(outcome.username || cleanUsername)
+      setSecurityQuestion(outcome.securityQuestion || '')
+      setLockedUntil(null)
       setStep(2)
-      setStatusMessage(`A 6-digit verification code was sent to ${cleanEmail}. Check your Gmail inbox (or spam folder).`)
-    } catch (err) {
-      if (err?.retryAfterSeconds) setResendTimer(Number(err.retryAfterSeconds))
       setStatusMessage('')
-      setError(err?.message || 'Unable to send verification code.')
+    } catch (err) {
+      if (err?.lockedUntil) {
+        setLockedUntil(Number(err.lockedUntil))
+        setNowMs(Date.now())
+      }
+      setStatusMessage('')
+      setError(err?.message || 'Unable to find your account.')
     } finally {
       setSubmitting(false)
     }
   }
 
-  async function handleVerifyCode(event) {
+  async function handleVerifyAnswer(event) {
     event.preventDefault()
+    if (isLocked) return
     setError('')
     setStatusMessage('')
-    const cleanEmail = normalizeEmail(emailInput)
-    const cleanCode = codeInput.trim()
-    if (!cleanEmail) return setError('Enter a valid email address.')
-    if (!/^\d{6}$/.test(cleanCode)) {
-      return setError('Enter the 6-digit verification code from your email.')
+    const cleanUsername = normalizeUsername(usernameInput)
+    const cleanAnswer = normalizeSecurityAnswer(securityAnswer)
+    if (!cleanUsername || !isValidUsername(cleanUsername)) {
+      setStep(1)
+      return setError('Enter your username first.')
+    }
+    if (!isValidSecurityAnswer(cleanAnswer)) {
+      return setError('Enter your security answer.')
     }
 
     setSubmitting(true)
     try {
-      const outcome = await verifyForgotPasswordCode({
-        email: cleanEmail,
-        code: cleanCode,
+      const outcome = await verifyForgotPasswordAnswer({
+        username: cleanUsername,
+        securityAnswer: cleanAnswer,
         onStatusChange: (msg) => setStatusMessage(msg),
       })
       setResetToken(outcome.resetToken)
+      setLockedUntil(null)
       setStep(3)
-      setStatusMessage('Code verified! Enter and confirm your new password.')
+      setStatusMessage('Identity verified! Enter and confirm your new password.')
     } catch (err) {
+      if (err?.lockedUntil) {
+        setLockedUntil(Number(err.lockedUntil))
+        setNowMs(Date.now())
+      }
       setStatusMessage('')
-      setError(err?.message || 'Invalid verification code.')
+      setError(err?.message || 'Incorrect security answer.')
     } finally {
       setSubmitting(false)
     }
@@ -102,10 +136,10 @@ export default function ForgotPassword() {
     event.preventDefault()
     setError('')
     setStatusMessage('')
-    const cleanEmail = normalizeEmail(emailInput)
-    if (!cleanEmail || !resetToken) {
+    const cleanUsername = normalizeUsername(usernameInput)
+    if (!cleanUsername || !resetToken) {
       setStep(1)
-      return setError('Verification expired. Start again with your email address.')
+      return setError('Verification expired. Start again with your username.')
     }
     if (!isValidPassword(newPassword)) {
       return setError('New password must be at least 6 characters and combine letters and numbers.')
@@ -116,29 +150,31 @@ export default function ForgotPassword() {
 
     setSubmitting(true)
     try {
-      await resetPasswordWithEmailCode({
-        email: cleanEmail,
-        code: codeInput.trim(),
+      await resetPasswordWithSecurityAnswer({
+        username: cleanUsername,
         resetToken,
+        securityAnswer: normalizeSecurityAnswer(securityAnswer),
         newPassword,
         onStatusChange: (msg) => setStatusMessage(msg),
       })
       navigate('/login', {
         replace: true,
-        state: { notice: 'Your password has been reset. Sign in with your new password.' },
+        state: { notice: 'Your password has been updated. Sign in with your new password.' },
       })
     } catch (err) {
       setStatusMessage('')
-      setError(err?.message || 'Unable to reset your password.')
+      setError(err?.message || 'Unable to save your new password.')
     } finally {
       setSubmitting(false)
     }
   }
 
-  function handleChangeEmail() {
+  function handleChangeUsername() {
     setStep(1)
-    setCodeInput('')
+    setSecurityQuestion('')
+    setSecurityAnswer('')
     setResetToken('')
+    setLockedUntil(null)
     setError('')
     setStatusMessage('')
   }
@@ -161,13 +197,22 @@ export default function ForgotPassword() {
             Reset Password
           </h1>
           <p className="mt-2 text-sm leading-6 text-slate-500">
-            {step === 1 && 'Enter the email address registered on your account to receive a 6-digit verification code.'}
-            {step === 2 && `Paste the 6-digit code sent to ${emailInput}. It expires in 10 minutes.`}
-            {step === 3 && 'Choose a new password combining English letters and numbers.'}
+            {step === 1 && 'Enter your username to view your password recovery question.'}
+            {step === 2 && `Answer the security question for @${usernameInput} to verify your identity.`}
+            {step === 3 && 'Create a new password combining English letters and numbers.'}
           </p>
         </div>
 
-        {error && (
+        {isLocked && (
+          <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">
+            <span className="flex items-center gap-2">
+              <Clock size={16} /> Too many failed attempts. Try again later.
+            </span>
+            <span className="font-mono font-black">{formatCountdownMMSS(lockoutRemainingMs)}</span>
+          </div>
+        )}
+
+        {error && !isLocked && (
           <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
             {error}
           </div>
@@ -179,25 +224,24 @@ export default function ForgotPassword() {
         )}
 
         {step === 1 && (
-          <form onSubmit={handleSendCode} className="space-y-4">
+          <form onSubmit={handleFindAccount} className="space-y-4">
             <label className="block">
-              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Email Address</span>
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Username</span>
               <span className="relative block">
-                <Mail size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <UserRound size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
-                  id="reset-email"
-                  type="email"
-                  inputMode="email"
+                  id="reset-username"
+                  type="text"
                   required
-                  maxLength={254}
+                  maxLength={12}
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
-                  autoComplete="email"
-                  value={emailInput}
+                  autoComplete="username"
+                  value={usernameInput}
                   disabled={submitting}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="owner@example.com"
+                  onChange={(e) => setUsernameInput(sanitizeUsernameInput(e.target.value))}
+                  placeholder="e.g. nanaynena1"
                   className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-3 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
                 />
               </span>
@@ -208,54 +252,66 @@ export default function ForgotPassword() {
               disabled={submitting}
               className="min-h-12 w-full rounded-xl bg-sari-700 px-4 text-sm font-bold text-white hover:bg-sari-800 focus:outline-none focus:ring-4 focus:ring-sari-100 disabled:opacity-60"
             >
-              {submitting ? 'Sending code…' : 'Send Verification Code'}
+              {submitting ? 'Checking account…' : 'Continue'}
             </button>
           </form>
         )}
 
         {step === 2 && (
-          <form onSubmit={handleVerifyCode} className="space-y-4">
+          <form onSubmit={handleVerifyAnswer} className="space-y-4">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+              <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                <HelpCircle size={14} className="text-sari-700" /> Security Question
+              </p>
+              <p className="mt-1.5 text-sm font-bold text-slate-900">{securityQuestion}</p>
+            </div>
+
             <label className="block">
-              <span className="mb-1.5 block text-sm font-semibold text-slate-700">6-Digit Verification Code</span>
-              <input
-                id="reset-code"
-                type="text"
-                inputMode="numeric"
-                required
-                maxLength={6}
-                autoComplete="one-time-code"
-                value={codeInput}
-                disabled={submitting}
-                onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="000000"
-                className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-4 text-center font-mono text-lg font-black tracking-[0.35em] outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
-              />
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Security Answer</span>
+              <span className="relative block">
+                <ShieldCheck size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="reset-security-answer"
+                  type={showAnswer ? 'text' : 'password'}
+                  required
+                  maxLength={200}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={securityAnswer}
+                  disabled={submitting || isLocked}
+                  onChange={(e) => setSecurityAnswer(e.target.value)}
+                  placeholder="Enter your answer"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
+                />
+                <button
+                  type="button"
+                  aria-label={showAnswer ? 'Hide security answer' : 'Show security answer'}
+                  onClick={() => setShowAnswer((prev) => !prev)}
+                  className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  {showAnswer ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </span>
             </label>
 
             <button
               type="submit"
-              disabled={submitting || codeInput.length !== 6}
+              disabled={submitting || isLocked}
               className="min-h-12 w-full rounded-xl bg-sari-700 px-4 text-sm font-bold text-white hover:bg-sari-800 focus:outline-none focus:ring-4 focus:ring-sari-100 disabled:opacity-60"
             >
-              {submitting ? 'Verifying…' : 'Verify Code'}
+              {submitting ? 'Verifying…' : 'Verify Answer'}
             </button>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <button
-                type="button"
-                disabled={submitting || resendTimer > 0}
-                onClick={handleSendCode}
-                className="min-h-10 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                {resendTimer > 0 ? `Resend Code (${resendTimer}s)` : 'Resend Code'}
-              </button>
+            <div className="flex justify-end pt-1">
               <button
                 type="button"
                 disabled={submitting}
-                onClick={handleChangeEmail}
+                onClick={handleChangeUsername}
                 className="min-h-10 rounded-lg px-2 text-xs font-semibold text-sari-700 hover:bg-sari-50"
               >
-                Change Email
+                Change Username
               </button>
             </div>
           </form>
@@ -264,7 +320,7 @@ export default function ForgotPassword() {
         {step === 3 && (
           <form onSubmit={handleResetPassword} className="space-y-4">
             <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
-              <CheckCircle2 size={15} /> Verified {emailInput}
+              <CheckCircle2 size={15} /> Verified @{usernameInput}
             </div>
 
             <label className="block">
@@ -326,7 +382,7 @@ export default function ForgotPassword() {
               disabled={submitting}
               className="min-h-12 w-full rounded-xl bg-sari-700 px-4 text-sm font-bold text-white hover:bg-sari-800 focus:outline-none focus:ring-4 focus:ring-sari-100 disabled:opacity-60"
             >
-              {submitting ? 'Resetting password…' : 'Reset Password'}
+              {submitting ? 'Saving password…' : 'Save New Password'}
             </button>
           </form>
         )}
