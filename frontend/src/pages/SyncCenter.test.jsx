@@ -145,4 +145,38 @@ describe('SyncCenter', () => {
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   })
+
+  it('displays plain-English messages without raw UNMAPPED_PRODUCT_UNIT or FAILED_REVIEW codes until Technical Details is opened', async () => {
+    const recon = await import('../database/reconciliation')
+    vi.mocked(recon.getScopedReconciliationEvents).mockResolvedValueOnce([
+      {
+        operationId: '47fd4c64-1111-4111-8111-111111111111',
+        saleId: '2f99bb2e-1111-4111-8111-111111111111',
+        createdAt: '2026-12-14T11:51:00.000Z',
+        status: 'FAILED_REVIEW',
+        attempts: 3,
+        lastErrorClass: 'permanent',
+        lastErrorCode: 'UNMAPPED_PRODUCT_UNIT',
+        manualReviewRequired: true,
+        payload: { totalCentavos: 12500, items: [{ name: 'Rice', quantity: 2 }] },
+      },
+    ])
+
+    render(
+      <MemoryRouter>
+        <SyncCenter />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText(/POS Sale/i)).toBeTruthy()
+    expect(screen.getByText('Needs review')).toBeTruthy()
+    expect(screen.getAllByText(/Some sale items had an unrecognized unit label/i).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/UNMAPPED_PRODUCT_UNIT/)).toBeNull()
+    expect(screen.queryByText(/FAILED_REVIEW/)).toBeNull()
+    expect(screen.queryByText(/Error class permanent/i)).toBeNull()
+
+    const detailsButtons = screen.getAllByRole('button', { name: 'Technical Details' })
+    fireEvent.click(detailsButtons[detailsButtons.length - 1])
+    expect(await screen.findByText(/Code: UNMAPPED_PRODUCT_UNIT/i)).toBeTruthy()
+  })
 })

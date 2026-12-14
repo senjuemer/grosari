@@ -16,6 +16,73 @@ import {
 } from './utils/authCredentials.js'
 import { toBigIntId } from './supabaseClient.js'
 
+const PRODUCT_UNIT_SYNONYMS = Object.freeze({
+  pc: 'piece',
+  pcs: 'piece',
+  piece: 'piece',
+  pieces: 'piece',
+  ea: 'piece',
+  each: 'piece',
+  unit: 'piece',
+  units: 'piece',
+  pack: 'pack',
+  packs: 'pack',
+  pkt: 'pack',
+  pkts: 'pack',
+  packet: 'pack',
+  packets: 'pack',
+  box: 'box',
+  boxes: 'box',
+  bx: 'box',
+  kg: 'kg',
+  kgs: 'kg',
+  kilo: 'kg',
+  kilos: 'kg',
+  kilogram: 'kg',
+  kilograms: 'kg',
+  g: 'g',
+  gram: 'g',
+  grams: 'g',
+  l: 'liter',
+  liter: 'liter',
+  liters: 'liter',
+  litre: 'liter',
+  litres: 'liter',
+  ml: 'ml',
+  milliliter: 'ml',
+  milliliters: 'ml',
+  millilitre: 'ml',
+  millilitres: 'ml',
+  bottle: 'bottle',
+  bottles: 'bottle',
+  btl: 'bottle',
+  btls: 'bottle',
+  can: 'can',
+  cans: 'can',
+  sachet: 'sachet',
+  sachets: 'sachet',
+  tray: 'tray',
+  trays: 'tray',
+  sack: 'sack',
+  sacks: 'sack',
+  bundle: 'bundle',
+  bundles: 'bundle',
+  dozen: 'dozen',
+  dozens: 'dozen',
+  doz: 'dozen',
+})
+
+export function normalizeProductUnit(rawUnit, fallbackUnit = 'piece', _depth = 0) {
+  const cleaned = typeof rawUnit === 'string'
+    ? rawUnit.trim().toLowerCase().replace(/\s+/g, ' ')
+    : ''
+  if (!cleaned) {
+    if (_depth >= 1) return 'piece'
+    return normalizeProductUnit(fallbackUnit, 'piece', _depth + 1)
+  }
+  return PRODUCT_UNIT_SYNONYMS[cleaned] || cleaned
+}
+
 export {
   SECURITY_QUESTIONS,
   hashPasswordScrypt,
@@ -362,7 +429,12 @@ export async function executePosCheckout(client, {
       quantity: qty,
       conversionFactor: factor,
       baseQuantity,
-      unitLabelSnapshot: String(item.unitLabel || item.unit_label || product.unit_label || 'Piece').slice(0, 40),
+      unitLabelSnapshot: String(
+        item.unitLabel
+        || item.unit_label
+        || normalizeProductUnit(item.unit ?? product.unit_label ?? product.unit_code, 'piece')
+        || 'piece',
+      ).slice(0, 40),
       unitPrice,
       baseUnitCostSnapshot: product.purchase_cost != null ? Number(product.purchase_cost) : null,
       lineTotal,

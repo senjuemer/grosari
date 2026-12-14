@@ -126,9 +126,9 @@ export function createSyncEngine({ transport, clock = () => new Date(), retryPol
       const rows = await db.pendingSync.where('scopeKey').equals(scope.scopeKey).toArray()
       let resumed = 0
       for (const row of rows) {
-        if (!belongsToScope(row, scope) || row.status !== OUTBOX_STATUS.FAILED_REVIEW || !['AUTH_REQUIRED', 'STORE_SCOPE_MISMATCH', 'UNKNOWN_OUTCOME', 'INVALID_ACKNOWLEDGEMENT'].includes(row.lastErrorCode)) continue
+        if (!belongsToScope(row, scope) || row.status !== OUTBOX_STATUS.FAILED_REVIEW || !['AUTH_REQUIRED', 'STORE_SCOPE_MISMATCH', 'UNKNOWN_OUTCOME', 'INVALID_ACKNOWLEDGEMENT', 'UNMAPPED_PRODUCT_UNIT', 'UNIT_MAPPING_CONFLICT'].includes(row.lastErrorCode)) continue
         assertEventScope(row, scope)
-        await db.pendingSync.put({ ...row, status: OUTBOX_STATUS.RETRY_PENDING, lastErrorClass: SYNC_ERROR_CLASS.UNKNOWN_OUTCOME, nextRetryAt: null, leaseToken: null, leaseExpiresAt: null })
+        await db.pendingSync.put({ ...row, status: OUTBOX_STATUS.RETRY_PENDING, manualReviewRequired: false, lastErrorClass: SYNC_ERROR_CLASS.UNKNOWN_OUTCOME, nextRetryAt: null, leaseToken: null, leaseExpiresAt: null })
         resumed++
       }
       return resumed

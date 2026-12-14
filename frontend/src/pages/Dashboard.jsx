@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -32,6 +32,9 @@ const DashboardAnalytics = lazy(() => import('../components/analytics/DashboardA
 
 export default function Dashboard() {
   const { user } = useAuth()
+  const userRef = useRef(user)
+  userRef.current = user
+  const scopeKey = user?.storeId && user?.id ? `${user.storeId}:${user.id}:${user.storeRole || ''}` : ''
   const storeProfile = useStoreProfile(user)
   const isOwner = user?.storeRole === 'owner'
   const hostedSyncEnabled = isHostedSyncEnabled()
@@ -49,19 +52,20 @@ export default function Dashboard() {
   )
 
   const loadData = useCallback(async ({ syncFirst = false } = {}) => {
-    if (!user?.storeId) return
+    const activeUser = userRef.current
+    if (!activeUser?.storeId) return
     setLoadError('')
     let syncError = ''
     if (syncFirst) {
       setRefreshing(true)
       try {
-        await syncService.sync(user, { manual: true })
+        await syncService.sync(activeUser, { manual: true })
       } catch (error) {
         syncError = `Synchronization failed: ${error.message || 'unknown error'}.`
       }
     }
     try {
-      const loaded = await loadStoreAnalyticsDataset({ user, forceRefresh: syncFirst })
+      const loaded = await loadStoreAnalyticsDataset({ user: activeUser, forceRefresh: syncFirst })
       setDataset(loaded)
       setLoadError(syncError)
     } catch (error) {
@@ -73,9 +77,10 @@ export default function Dashboard() {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [user])
+  }, [])
 
   useEffect(() => {
+    if (!scopeKey) return undefined
     void loadData()
     const onSync = () => { void loadData() }
     window.addEventListener('grosari:sync-completed', onSync)
@@ -86,7 +91,7 @@ export default function Dashboard() {
       window.removeEventListener('grosari:remote-sync', onSync)
       window.removeEventListener('grosari:store-profile-updated', onSync)
     }
-  }, [loadData])
+  }, [scopeKey, loadData])
 
   const snapshot = useMemo(
     () => (dataset ? computeAnalyticsSnapshot(dataset, range) : null),

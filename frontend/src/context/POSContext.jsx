@@ -25,9 +25,17 @@ function resolveDefaultQuantity(product, unit, cart, excludeKey = null) {
 
 export function POSProvider({ children }) {
   const { user, loading: authLoading } = useAuth()
+  const userId = user?.id ?? null
+  const storeId = user?.storeId ?? null
+  const storeRole = user?.storeRole ?? null
   const scope = useMemo(() => {
-    return user?.storeId && user?.storeRole ? getLocalScope(user) : null
-  }, [user])
+    return userId && storeId && storeRole ? getLocalScope({ id: userId, storeId, storeRole }) : null
+  }, [userId, storeId, storeRole])
+  const scopeKey = scope?.scopeKey ?? null
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
+  const userRef = useRef(user)
+  userRef.current = user
   const [products, setProducts] = useAccountState([], user)
   const [cart, setCart] = useAccountState({ items: [], discount: { type: 'fixed', value: 0 } }, user)
   const [loadedScopeKey, setLoadedScopeKey] = useAccountState(null, user)
@@ -81,42 +89,50 @@ export function POSProvider({ children }) {
 
   useEffect(() => {
     let active = true
-    if (!scope) {
+    const currentScope = scopeRef.current
+    const currentUser = userRef.current
+    if (!currentScope) {
       setProducts([])
       setCart({ items: [], discount: { type: 'fixed', value: 0 } })
       setLoadedScopeKey(null)
       setLoading(authLoading)
       return () => { active = false }
     }
-    setProducts([])
-    setCart({ items: [], discount: { type: 'fixed', value: 0 } })
-    setLoadedScopeKey(null)
-    setLoading(true)
+    const switchingScope = loadedScopeKey !== currentScope.scopeKey
+    if (switchingScope) {
+      setProducts([])
+      setCart({ items: [], discount: { type: 'fixed', value: 0 } })
+      setLoadedScopeKey(null)
+      setLoading(true)
+    }
       ; (async () => {
         try {
           await initializeDatabase()
           const [scopedProducts, scopedCart] = await Promise.all([
-            getStoreCatalog(scope),
-            loadCart(scope),
+            getStoreCatalog(currentScope),
+            switchingScope ? loadCart(currentScope) : Promise.resolve(cartRef.current),
           ])
           if (active) {
             productsRef.current = scopedProducts
             setProducts(scopedProducts)
-            setCart(scopedCart)
-            setLoadedScopeKey(scope.scopeKey)
+            if (switchingScope) setCart(scopedCart)
+            setLoadedScopeKey(currentScope.scopeKey)
             scheduleCatalogNotifications(scopedProducts)
           }
         }
         catch (error) { if (active) setNotice({ type: 'error', text: error.message }) }
-        finally { if (active) setLoading(false) }
+        finally { if (active && currentUser !== undefined) setLoading(false) }
       })()
     return () => { active = false }
-  }, [authLoading, scope, user, setProducts, setCart, setLoadedScopeKey, setLoading, setNotice, scheduleCatalogNotifications])
+    // Intentionally keyed on primitive scope identifiers so avatar/profile updates never wipe catalog state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, scopeKey])
 
   useEffect(() => {
     const onSync = () => {
-      if (user && scope) {
-        getStoreCatalog(scope).then((rows) => {
+      const activeScope = scopeRef.current
+      if (userRef.current && activeScope) {
+        getStoreCatalog(activeScope).then((rows) => {
           productsRef.current = rows
           setProducts(rows)
           revalidateCartWithProducts(rows, cartRef.current)
@@ -125,8 +141,8 @@ export function POSProvider({ children }) {
       }
     }
     const onSale = (event) => {
-      if (user && event?.detail) {
-        void notifySaleCompleted({ user, transaction: event.detail }).catch(() => { })
+      if (userRef.current && event?.detail) {
+        void notifySaleCompleted({ user: userRef.current, transaction: event.detail }).catch(() => { })
       }
     }
     window.addEventListener('grosari:sync-completed', onSync)
@@ -137,7 +153,7 @@ export function POSProvider({ children }) {
       window.removeEventListener('grosari:remote-sync', onSync)
       window.removeEventListener('grosari:sale-completed', onSale)
     }
-  }, [user, scope, setProducts, revalidateCartWithProducts, scheduleCatalogNotifications])
+  }, [scopeKey, setProducts, revalidateCartWithProducts, scheduleCatalogNotifications])
 
   useEffect(() => {
     if (scope && loadedScopeKey === scope.scopeKey && !loading) {

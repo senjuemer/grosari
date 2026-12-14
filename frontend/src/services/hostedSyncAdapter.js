@@ -4,6 +4,7 @@ import { cachedDevice, isEntityId, isUuid } from '../database/deviceIdentity'
 import { assertDevice } from './deviceAuthorization'
 import { visibleProduct, visibleSale } from '../database/cachePermissions'
 import { decimalPesos as amount, pesoCentavos, validateSaleMoney } from './syncMoney'
+import { normalizeProductUnit } from '../utils/units'
 
 const failure = code => Object.assign(new Error(code), { code })
 function rpcFailure(error) {
@@ -29,11 +30,20 @@ async function prepare(event, user) {
       if (prior.source !== source || prior.storeId !== scope.storeId || prior.actorId !== scope.userId || prior.deviceId !== event.deviceId || prior.operationId !== event.operationId) throw failure('OPERATION_PAYLOAD_CONFLICT')
       if (prior.version === 2) {
         validateSaleMoney(event.payload)
-        const items = event.payload.items.map(line => {
+        const items = event.payload.items.map((line, index) => {
           const mappings = prior.lineMap?.filter(mapping => mapping.productId === line.productId && mapping.unitId === line.unitId) || []
           const mapping = mappings[0]
           if (mappings.length !== 1 || !isEntityId(mapping.serverUnitId) || !isEntityId(mapping.serverVariantId) || mapping.factor !== line.conversionFactor) throw failure('OPERATION_PAYLOAD_CONFLICT')
-          return { unit_id: mapping.serverUnitId, expected_variant_id: mapping.serverVariantId, expected_factor: String(mapping.factor), quantity: line.quantity, expected_price: amount(line.unitPriceCentavos) }
+          const priorItem = prior.payload?.items?.[index]
+          return {
+            unit_id: mapping.serverUnitId,
+            expected_variant_id: mapping.serverVariantId,
+            expected_factor: String(mapping.factor),
+            ...(priorItem && 'unit' in priorItem ? { unit: priorItem.unit } : {}),
+            ...(priorItem && 'unit_label' in priorItem ? { unit_label: priorItem.unit_label } : {}),
+            quantity: line.quantity,
+            expected_price: amount(line.unitPriceCentavos),
+          }
         })
         const gcashFields = event.payload.paymentMethod === 'gcash'
           ? {
@@ -56,16 +66,35 @@ async function prepare(event, user) {
     const items = []
     for (const line of sale.items) {
       const products = await db.storeProducts.where('storeId').equals(scope.storeId).toArray()
-      const product = products.find(candidate => candidate.id === line.productId)
-      const units = product?.units?.filter(candidate => candidate.id === line.unitId) || []
+      const product = products.find(candidate =>
+        String(candidate.id) === String(line.productId)
+        || (candidate.catalogProductId != null && String(candidate.catalogProductId) === String(line.productId)),
+      )
+      const matchingUnits = product?.units?.filter(candidate => String(candidate.id) === String(line.unitId)) || []
+      const units = matchingUnits.length > 0
+        ? matchingUnits
+        : (!line.unitId && Array.isArray(product?.units) && product.units.length === 1 ? [product.units[0]] : [])
       const unit = units[0]
-      const serverUnitId = unit?.serverUnitId
       const serverVariantId = product?.serverVariantId
-      if (units.length !== 1 || !isEntityId(serverVariantId) || !isEntityId(serverUnitId) || unit.serverVariantId !== serverVariantId || unit.factor !== line.conversionFactor || !Number.isFinite(unit.factor) || unit.factor <= 0
-        || products.filter(candidate => candidate.serverVariantId === serverVariantId).length !== 1
-        || products.flatMap(candidate => candidate.units || []).filter(candidate => candidate.serverUnitId === serverUnitId).length !== 1
+        ?? (isEntityId(product?.catalogProductId) ? String(product.catalogProductId) : isEntityId(product?.id) ? String(product.id) : null)
+      const serverUnitId = unit?.serverUnitId
+        ?? (isEntityId(unit?.unitId) ? String(unit.unitId) : isEntityId(unit?.id) ? String(unit.id) : serverVariantId)
+      const unitVariantMismatch = Boolean(unit?.serverVariantId && serverVariantId && String(unit.serverVariantId) !== String(serverVariantId))
+      const lineFactor = Number(line.conversionFactor ?? unit?.factor ?? 1)
+      if (units.length !== 1 || !isEntityId(serverVariantId) || !isEntityId(serverUnitId) || unitVariantMismatch || !Number.isFinite(unit.factor) || unit.factor <= 0 || unit.factor !== lineFactor
+        || products.filter(candidate => (candidate.serverVariantId ?? String(candidate.id)) === String(serverVariantId)).length !== 1
+        || products.flatMap(candidate => candidate.units || []).filter(candidate => (candidate.serverUnitId ?? String(candidate.id)) === String(serverUnitId)).length !== 1
         || !Number.isFinite(line.quantity) || line.quantity <= 0 || Math.abs(line.quantity * 1000 - Math.round(line.quantity * 1000)) > 1e-7) throw failure('UNMAPPED_PRODUCT_UNIT')
-      items.push({ unit_id: serverUnitId, expected_variant_id: serverVariantId, expected_factor: String(unit.factor), quantity: line.quantity, expected_price: amount(line.unitPriceCentavos) })
+      const resolvedUnit = normalizeProductUnit(line.unit ?? line.unitLabel, unit.label || product.baseUnit || 'piece')
+      items.push({
+        unit_id: serverUnitId,
+        expected_variant_id: serverVariantId,
+        expected_factor: String(unit.factor),
+        unit: resolvedUnit,
+        unit_label: String(line.unitLabel || unit.label || resolvedUnit),
+        quantity: line.quantity,
+        expected_price: amount(line.unitPriceCentavos),
+      })
       if (!lineMap.some(mapping => mapping.productId === line.productId && mapping.unitId === line.unitId)) lineMap.push({ productId: line.productId, serverVariantId, unitId: line.unitId, serverUnitId, factor: unit.factor })
     }
     validateSaleMoney(sale)

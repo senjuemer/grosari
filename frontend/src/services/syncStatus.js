@@ -39,6 +39,46 @@ const ERROR_GUIDES = {
     explanation: 'Another authorized Owner device saved newer Store Settings while this device had offline edits.',
     action: 'Open Settings to choose whether to keep the cloud profile or apply your local changes.',
   },
+  UNMAPPED_PRODUCT_UNIT: {
+    title: 'Product unit updated automatically',
+    explanation: 'Some sale items had an unrecognized unit label. We\'ve updated them automatically—tap Sync Now to finish uploading.',
+    action: 'Click Sync Now or Retry synchronization to finish uploading your queued sales.',
+  },
+  UNIT_MAPPING_CONFLICT: {
+    title: 'Product unit updated automatically',
+    explanation: 'Some sale items had an unrecognized unit label. We\'ve updated them automatically—tap Sync Now to finish uploading.',
+    action: 'Click Sync Now or Retry synchronization to finish uploading your queued sales.',
+  },
+  NETWORK: {
+    title: 'Waiting for internet connection',
+    explanation: 'Waiting for internet connection. Your sales are safely saved on this device and will upload automatically when online.',
+    action: 'Once connected, your pending updates will upload automatically, or tap Sync Now.',
+  },
+  NETWORK_ERROR: {
+    title: 'Waiting for internet connection',
+    explanation: 'Waiting for internet connection. Your sales are safely saved on this device and will upload automatically when online.',
+    action: 'Once connected, your pending updates will upload automatically, or tap Sync Now.',
+  },
+  TIMEOUT: {
+    title: 'Waiting for internet connection',
+    explanation: 'Waiting for internet connection. Your sales are safely saved on this device and will upload automatically when online.',
+    action: 'Once connected, your pending updates will upload automatically, or tap Sync Now.',
+  },
+  UNKNOWN_OUTCOME: {
+    title: 'Waiting for server confirmation',
+    explanation: 'The connection dropped before we received confirmation. Your sales are safely saved on this device and will retry automatically.',
+    action: 'Tap Retry synchronization to verify and finish uploading.',
+  },
+  SYNC_RETRY: {
+    title: 'Waiting to retry upload',
+    explanation: 'Your sales are safely saved on this device and will upload automatically when the connection stabilizes.',
+    action: 'Tap Retry synchronization to upload now.',
+  },
+  OUTBOX_RETRY_PENDING: {
+    title: 'Sales waiting to finish uploading',
+    explanation: 'Your sales are safely saved on this device and waiting for the next upload.',
+    action: 'Tap Sync Now or Retry synchronization to upload now.',
+  },
 }
 
 export function describeSyncError(errorCode, phase = null, fallbackMessage = '') {
@@ -49,8 +89,25 @@ export function describeSyncError(errorCode, phase = null, fallbackMessage = '')
     code: errorCode,
     phase,
     title: 'Could not complete cloud synchronization',
-    explanation: fallbackMessage || `The synchronization service reported ${errorCode}.`,
+    explanation: fallbackMessage || 'Unable to finish syncing right now. Your sales are safely saved on this device—tap Sync Now to try again.',
     action: 'Verify your internet connection and click Retry synchronization.',
+  }
+}
+
+export function formatSyncQueueStatus(status) {
+  switch (status) {
+    case 'SYNCED':
+      return 'Synced'
+    case 'READY_FOR_SYNC':
+    case 'SYNCING':
+      return 'Waiting to upload'
+    case 'RETRY_PENDING':
+      return 'Needs retry'
+    case 'CONFLICT':
+    case 'FAILED_REVIEW':
+      return 'Needs review'
+    default:
+      return 'Waiting to upload'
   }
 }
 

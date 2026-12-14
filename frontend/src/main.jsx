@@ -11,29 +11,35 @@ import './index.css'
 
 let swRegistration = null
 let swUpdateReady = false
+let lastSwUpdateCheckAt = 0
+let applyingSwUpdate = false
 
 const updateSW = registerSW({
   immediate: false,
   onRegisteredSW(_swUrl, registration) {
     swRegistration = registration || null
     if (registration) {
+      lastSwUpdateCheckAt = Date.now()
       void registration.update().catch(() => { })
     }
   },
   onNeedRefresh() {
+    if (swUpdateReady) return
     swUpdateReady = true
     window.dispatchEvent(new CustomEvent('grosari:sw-update-available'))
   },
 })
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && swRegistration) {
+  if (document.visibilityState === 'visible' && swRegistration && Date.now() - lastSwUpdateCheckAt >= 5 * 60_000) {
+    lastSwUpdateCheckAt = Date.now()
     void swRegistration.update().catch(() => { })
   }
 })
 
 window.addEventListener('grosari:apply-sw-update', () => {
-  if (swUpdateReady) {
+  if (swUpdateReady && !applyingSwUpdate) {
+    applyingSwUpdate = true
     void updateSW(true)
   }
 })

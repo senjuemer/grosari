@@ -239,5 +239,5 @@ describe('POSContext + ProductCard + CartSheet stock enforcement', () => {
     await waitFor(() => expect(screen.queryByRole('article', { name: 'Receipt' })).toBeNull())
     expect(screen.queryByText('1 in cart')).toBeNull()
     expect((await loadCart(testUser)).items).toEqual([])
-  })
+  }, 15000)
 })

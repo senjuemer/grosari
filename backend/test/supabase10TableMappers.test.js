@@ -9,6 +9,7 @@ import {
   ensureStorageBucket,
   executePosCheckout,
   hashPasswordScrypt,
+  normalizeProductUnit,
   resolveManilaDateBounds,
   sanitizeProductRow,
   sanitizeSaleRow,
@@ -607,6 +608,17 @@ test('ensureStorageBucket creates missing public bucket before upload and create
   }
 })
 
+test('normalizeProductUnit handles abbreviations, custom units, and missing fallbacks without rejecting units', () => {
+  assert.equal(normalizeProductUnit('pc'), 'piece')
+  assert.equal(normalizeProductUnit('PCS'), 'piece')
+  assert.equal(normalizeProductUnit('Piece'), 'piece')
+  assert.equal(normalizeProductUnit('bottles'), 'bottle')
+  assert.equal(normalizeProductUnit('Sachet'), 'sachet')
+  assert.equal(normalizeProductUnit('roll'), 'roll')
+  assert.equal(normalizeProductUnit('', 'bottle'), 'bottle')
+  assert.equal(normalizeProductUnit(null), 'piece')
+})
+
 test('GET /api/stores/:storeId/bootstrap returns complete 10-table snapshot with role-based field scoping', async () => {
   const bootstrapDb = {
     storage: {
@@ -811,4 +823,15 @@ test('syncRouter validates configurable sync schedule (10m-24h) and createApp ga
       new Promise((resolve) => s2.close(resolve)),
     ])
   }
+})
+
+test('normalizeProductUnit handles abbreviations, custom units, and missing fallbacks without rejecting units', () => {
+  assert.equal(normalizeProductUnit('pc'), 'piece')
+  assert.equal(normalizeProductUnit('PCS'), 'piece')
+  assert.equal(normalizeProductUnit('Piece'), 'piece')
+  assert.equal(normalizeProductUnit('bottles'), 'bottle')
+  assert.equal(normalizeProductUnit('Sachet'), 'sachet')
+  assert.equal(normalizeProductUnit('roll'), 'roll')
+  assert.equal(normalizeProductUnit('', 'bottle'), 'bottle')
+  assert.equal(normalizeProductUnit(null), 'piece')
 })

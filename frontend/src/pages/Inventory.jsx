@@ -26,7 +26,10 @@ const INVENTORY_PAGE_SIZE = 25
 export default function Inventory() {
   const { refreshProducts } = usePOS()
   const { user } = useAuth()
-  const scope = useMemo(() => getLocalScope(user), [user])
+  const userId = user?.id ?? null
+  const storeId = user?.storeId ?? null
+  const storeRole = user?.storeRole ?? null
+  const scope = useMemo(() => getLocalScope({ id: userId, storeId, storeRole }), [userId, storeId, storeRole])
   const [products, setProducts] = useAccountState([], user)
   const [customCategories, setCustomCategories] = useState(() => loadCustomCategories(scope.scopeKey))
   const [history, setHistory] = useAccountState([], user)

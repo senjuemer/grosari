@@ -348,8 +348,12 @@ export async function notifySyncIssue({ user, errorCode, message } = {}) {
     type: 'sync_issue',
     severity: 'critical',
     roleTarget: 'all',
-    title: errorCode === 'STOCK_CONFLICT' ? 'Inventory sync conflict' : 'Cloud synchronization failed',
-    message: message || `Cloud synchronization failed (${errorCode}). Check Sync Center for details.`,
+    title: errorCode === 'STOCK_CONFLICT'
+      ? 'Inventory sync conflict'
+      : errorCode === 'UNMAPPED_PRODUCT_UNIT' || errorCode === 'UNIT_MAPPING_CONFLICT'
+        ? 'Product units updated automatically'
+        : 'Cloud synchronization needs attention',
+    message: message || 'Some store updates could not finish syncing yet. Open Sync Center to tap Sync Now.',
     route: '/sync',
     dedupeKey: `sync:error:${errorCode}:${hourBucket}`,
   })

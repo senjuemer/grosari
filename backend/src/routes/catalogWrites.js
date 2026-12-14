@@ -15,6 +15,7 @@ import {
   createSignedStorageUrl,
   dbId,
   GCASH_QR_BUCKET,
+  normalizeProductUnit,
   removeFromStorageBucket,
   sanitizeProductRow,
   sanitizeStoreRow,
@@ -81,8 +82,10 @@ export function createCatalogWrites({
           const sku = body.sku ? String(body.sku).trim().slice(0, 64) : null
           const prodName = String(body.name).trim().slice(0, 160)
           const description = body.description != null ? String(body.description) : null
-          const unitCode = String(body.unit_code || body.unitCode || 'pc').trim().slice(0, 16) || 'pc'
-          const unitLabel = String(body.unit_label || body.unitLabel || body.baseUnit || 'Piece').trim().slice(0, 40) || 'Piece'
+          const rawUnitInput = body.unit_label || body.unitLabel || body.baseUnit || body.unit || body.unit_code || body.unitCode || 'piece'
+          const normalizedUnit = normalizeProductUnit(rawUnitInput, 'piece')
+          const unitCode = normalizeProductUnit(body.unit_code || body.unitCode || normalizedUnit, 'piece').slice(0, 16) || 'piece'
+          const unitLabel = String(body.unit_label || body.unitLabel || body.baseUnit || body.unit || normalizedUnit || 'Piece').trim().slice(0, 40) || 'Piece'
           const conversionFactor = Number(body.conversion_factor ?? body.conversionFactor ?? 1) || 1
           const purchaseCost = body.purchase_cost != null ? Number(body.purchase_cost) : (body.costCentavos != null ? Number(body.costCentavos) / 100 : null)
           const sellingPrice = Number(body.selling_price ?? (body.priceCentavos != null ? Number(body.priceCentavos) / 100 : 0))

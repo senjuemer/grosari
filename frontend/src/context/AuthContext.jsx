@@ -153,11 +153,16 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true)
   const [sessionError, setSessionError] = useState('')
   const requestId = useRef(0)
+  const hasHydratedRef = useRef(false)
+  const lastProfileSyncAtRef = useRef(0)
+  const profileSyncInFlightRef = useRef(null)
 
   const refreshSession = useCallback(async (options = {}) => {
     const currentRequest = ++requestId.current
 
-    setLoading(true)
+    if (!hasHydratedRef.current || options.showLoading) {
+      setLoading(true)
+    }
     setSessionError('')
 
     try {
@@ -175,9 +180,20 @@ export function AuthProvider({ children }) {
         ) {
           const offlineUser = readOfflineSession()
           if (currentRequest === requestId.current) {
-            setUser(offlineUser || null)
-            if (offlineUser?.storeId && getApiSessionToken()) {
-              void bootstrapStoreFromCloud({ user: offlineUser }).catch(() => {})
+            setUser((current) => {
+              if (!offlineUser) return null
+              if (
+                current
+                && String(current.id) === String(offlineUser.id)
+                && String(current.storeId ?? '') === String(offlineUser.storeId ?? '')
+                && current.storeRole === offlineUser.storeRole
+              ) {
+                return current
+              }
+              return offlineUser
+            })
+            if (offlineUser?.storeId && getApiSessionToken() && !hasHydratedRef.current) {
+              void bootstrapStoreFromCloud({ user: offlineUser, notify: false }).catch(() => {})
             }
           }
           return offlineUser || undefined
@@ -210,6 +226,7 @@ export function AuthProvider({ children }) {
       }
     } finally {
       if (currentRequest === requestId.current) {
+        hasHydratedRef.current = true
         setLoading(false)
       }
     }
@@ -235,62 +252,83 @@ export function AuthProvider({ children }) {
       }
     })
 
-    const syncUserProfileFromServer = async () => {
+    const stripMediaQuery = (url) => (typeof url === 'string' ? url.split('#')[0].split('?')[0] : null)
+
+    const syncUserProfileFromServer = async ({ force = false } = {}) => {
       const token = getApiSessionToken()
-      if (!token || !active) return
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return
-      if (supabase?.isLocalStub) return
-      try {
-        const response = await fetch(buildApiUrl('/api/auth/profile'), {
-          method: 'GET',
-          credentials: 'omit',
-          headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
-        })
-        if (!response.ok || !active) return
-        const payload = await response.json().catch(() => ({}))
-        const serverUser = payload?.user
-        if (!serverUser || !active) return
-        const firstName = normalizeNamePart(serverUser.first_name)
-        const lastName = normalizeNamePart(serverUser.last_name)
-        const displayName = formatFullName({ firstName, lastName }) || serverUser.username
-        const nextUsername = serverUser.username ? String(serverUser.username).toLowerCase() : null
-        const nextAvatarPath = serverUser.profile_picture ?? payload.avatarPath ?? null
-        const nextAvatarUrl = payload.avatarUrl ?? serverUser.avatarUrl ?? null
-        const nextSecurityQuestion = serverUser.security_question ?? null
-        setUser((current) => {
-          if (!current || String(current.id) !== String(serverUser.user_id ?? current.id)) return current
-          if (
-            current.firstName === firstName
-            && current.lastName === lastName
-            && current.displayName === displayName
-            && current.username === nextUsername
-            && (current.avatarPath ?? null) === nextAvatarPath
-            && (current.avatarUrl ?? null) === nextAvatarUrl
-            && (current.securityQuestion ?? null) === nextSecurityQuestion
-          ) {
-            return current
-          }
-          const updated = {
-            ...current,
-            firstName,
-            lastName,
-            displayName,
-            ...(nextUsername ? { username: nextUsername } : {}),
-            avatarPath: nextAvatarPath,
-            profile_picture: nextAvatarPath,
-            avatarUrl: nextAvatarUrl,
-            ...(nextSecurityQuestion !== null ? { securityQuestion: nextSecurityQuestion } : {}),
-          }
-          writeOfflineSession(updated)
-          return updated
-        })
-      } catch {
-        /* retain cached session */
-      }
+      if (!token || !active) return null
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return null
+      if (supabase?.isLocalStub) return null
+      const now = Date.now()
+      if (!force && now - lastProfileSyncAtRef.current < 15_000) return null
+      if (profileSyncInFlightRef.current) return profileSyncInFlightRef.current
+      const pendingFetch = (async () => {
+        try {
+          lastProfileSyncAtRef.current = Date.now()
+          const response = await fetch(buildApiUrl('/api/auth/profile'), {
+            method: 'GET',
+            credentials: 'omit',
+            headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+          })
+          if (!response.ok || !active) return null
+          const payload = await response.json().catch(() => ({}))
+          const serverUser = payload?.user
+          if (!serverUser || !active) return null
+          const firstName = normalizeNamePart(serverUser.first_name)
+          const lastName = normalizeNamePart(serverUser.last_name)
+          const displayName = formatFullName({ firstName, lastName }) || serverUser.username
+          const nextUsername = serverUser.username ? String(serverUser.username).toLowerCase() : null
+          const nextAvatarPath = serverUser.profile_picture ?? payload.avatarPath ?? null
+          const nextAvatarUrl = payload.avatarUrl ?? serverUser.avatarUrl ?? null
+          const nextSecurityQuestion = serverUser.security_question ?? null
+          setUser((current) => {
+            if (!current || String(current.id) !== String(serverUser.user_id ?? current.id)) return current
+            const currentAvatarPath = current.avatarPath ?? null
+            const sameBaseAvatar = (
+              currentAvatarPath === nextAvatarPath
+              && (
+                (current.avatarUrl ?? null) === nextAvatarUrl
+                || (Boolean(current.avatarUrl) && Boolean(nextAvatarUrl) && stripMediaQuery(current.avatarUrl) === stripMediaQuery(nextAvatarUrl))
+              )
+            )
+            if (
+              current.firstName === firstName
+              && current.lastName === lastName
+              && current.displayName === displayName
+              && current.username === nextUsername
+              && sameBaseAvatar
+              && (current.securityQuestion ?? null) === nextSecurityQuestion
+            ) {
+              return current
+            }
+            const updated = {
+              ...current,
+              firstName,
+              lastName,
+              displayName,
+              ...(nextUsername ? { username: nextUsername } : {}),
+              avatarPath: nextAvatarPath,
+              profile_picture: nextAvatarPath,
+              avatarUrl: nextAvatarUrl,
+              ...(nextSecurityQuestion !== null ? { securityQuestion: nextSecurityQuestion } : {}),
+            }
+            writeOfflineSession(updated)
+            return updated
+          })
+          return serverUser
+        } catch {
+          return null
+        } finally {
+          profileSyncInFlightRef.current = null
+        }
+      })()
+      profileSyncInFlightRef.current = pendingFetch
+      return pendingFetch
     }
 
-    const onRemoteProfileSync = () => {
-      void syncUserProfileFromServer()
+    const onRemoteProfileSync = (event) => {
+      if (event?.detail?.source === 'auth-profile') return
+      void syncUserProfileFromServer({ force: event?.type === 'grosari:profile-updated' })
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('grosari:remote-sync', onRemoteProfileSync)

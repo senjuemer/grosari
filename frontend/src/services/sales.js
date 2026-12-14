@@ -1,7 +1,7 @@
 import { completeLocalSale, db } from '../database/localDb'
 import { createSecureUuid, getLocalScope } from '../database/localScope'
 import { calculateDiscount } from '../utils/currency'
-import { lineSubtotal } from '../utils/units'
+import { lineSubtotal, normalizeProductUnit } from '../utils/units'
 import { DUPLICATE_GCASH_REFERENCE_MESSAGE, normalizeGcashReference } from './cloudLedgers'
 import { emitLocalMutation } from './expressSyncClient'
 import { supabase } from './supabase'
@@ -48,8 +48,14 @@ function resolveSaleLines(cart, products) {
       name: product.name,
       baseQuantityMilli: baseQuantityMilli + (previous?.baseQuantityMilli || 0),
     })
+    const normalizedUnit = normalizeProductUnit(
+      item.unit || item.unitLabel || unit.unitCode || unit.label || product.baseUnit,
+      'piece',
+    )
     return {
       ...item,
+      unit: normalizedUnit,
+      unitLabel: item.unitLabel || unit.label || normalizedUnit,
       conversionFactor: factorMilli / 1000,
       baseQuantity: baseQuantityMilli / 1000,
       subtotalCentavos: lineSubtotal(item),

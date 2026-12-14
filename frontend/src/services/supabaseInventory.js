@@ -2,6 +2,7 @@ import { buildApiUrl } from './apiBaseUrl'
 import { createExpressSyncClient, shouldUseExpressSyncClient } from './expressSyncClient'
 import { getApiSessionToken } from './mobilePinAuth'
 import { isLocalOnlyMode, supabase } from './supabase'
+import { normalizeProductUnit } from '../utils/units'
 
 function normalizeSessionError(message) {
   if (/valid Supabase access token|Auth session missing|JWT expired/i.test(String(message || ''))) {
@@ -88,8 +89,9 @@ export function mapSupabaseInventory({
   const mappedProducts = products.map((product) => {
     const idStr = String(product.product_id)
     const inv = inventoryByProductId.get(idStr)
-    const unitCode = product.unit_code || 'pc'
-    const unitLabel = product.unit_label || unitCode
+    const rawUnitCode = product.unit_code || 'pc'
+    const unitLabel = product.unit_label || rawUnitCode
+    const canonicalUnit = normalizeProductUnit(unitLabel, normalizeProductUnit(rawUnitCode, 'piece'))
     const factor = requiredNumber(product.conversion_factor ?? 1, 'unit conversion', { minimum: 0, exclusive: true })
     const sellingCentavos = toCentavos(product.selling_price ?? 0, 'selling price')
     const costCentavos = canReadCost && product.purchase_cost != null
@@ -103,6 +105,8 @@ export function mapSupabaseInventory({
 
     return {
       id: idStr,
+      variantId: idStr,
+      serverVariantId: idStr,
       productId: product.product_id,
       catalogProductId: product.product_id,
       storeId: String(storeId),
@@ -115,7 +119,8 @@ export function mapSupabaseInventory({
       stockBase: inv ? requiredNumber(inv.quantity, 'stock quantity', { minimum: 0 }) : 0,
       stockVersion: inv ? requiredNumber(inv.reorder_level ?? 0, 'reorder level', { minimum: 0 }) : 0,
       baseUnit: unitLabel,
-      unitCode,
+      unit: canonicalUnit,
+      unitCode: rawUnitCode,
       supplier: product.supplier || '',
       reorderLevel: inv ? requiredNumber(inv.reorder_level ?? 0, 'reorder level', { minimum: 0 }) : 0,
       expirationDate: product.expiration_date || null,
@@ -127,12 +132,14 @@ export function mapSupabaseInventory({
       units: [
         {
           id: idStr,
+          serverUnitId: idStr,
+          serverVariantId: idStr,
           label: unitLabel,
           factor,
           priceCentavos: sellingCentavos,
-          allowFraction: ['kg', 'liter', 'g', 'ml'].includes(unitCode),
+          allowFraction: ['kg', 'liter', 'g', 'ml'].includes(canonicalUnit),
           unitId: idStr,
-          unitCode,
+          unitCode: rawUnitCode,
         },
       ],
       updatedAt: product.updated_at,

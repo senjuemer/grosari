@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { db } from '../database/localDb'
 import { OUTBOX_STATUS } from '../database/outboxState'
 import { createSyncEngine } from './syncEngine'
-import { ensureRegisteredStoreDevice, syncService } from './sync'
+import { ensureRegisteredStoreDevice, repairAndRecoverOutboxOperations, syncService } from './sync'
 
 const user = { id: 'user-a', storeId: 'store-a', storeRole: 'cashier' }
 const scope = { userId: user.id, storeId: user.storeId, scopeKey: 'store-a:user-a' }
@@ -231,4 +231,93 @@ it('preserves local product images and emoji during snapshot reconciliation and 
   expect(reconciledProduct.stockBase).toBe(8)
   expect(reconciledProduct.image).toBe(sampleImage)
   expect(reconciledProduct.emoji).toBe('☕')
+})
+
+it('auto-recovers queued sales stuck in FAILED_REVIEW with UNMAPPED_PRODUCT_UNIT and syncs them cleanly', async () => {
+  localStorage.clear()
+  const ownerUser = { id: '11111111-1111-4111-8111-111111111112', storeId: '22222222-1111-4111-8111-111111111112', storeRole: 'owner' }
+  const deviceUuid = '33333333-1111-4111-8111-111111111112'
+  const productId = '501'
+  const opUuid = '47fd4c64-1111-4111-8111-111111111112'
+  const saleUuid = '2f99bb2e-1111-4111-8111-111111111112'
+  const snapshotUuid = '88888888-1111-4111-8111-111111111112'
+
+  // Legacy/cached cloud product missing serverVariantId & unit.serverUnitId
+  await db.storeProducts.put({
+    id: productId,
+    catalogProductId: 501,
+    storeId: ownerUser.storeId,
+    name: 'Century Tuna 155g',
+    baseUnit: 'pc',
+    stockBase: 15,
+    stockVersion: 0,
+    units: [{ id: productId, label: 'Can', factor: 1, priceCentavos: 3500 }],
+  })
+
+  await db.pendingSync.put({
+    id: opUuid,
+    eventId: opUuid,
+    operationId: opUuid,
+    clientSaleId: saleUuid,
+    saleId: saleUuid,
+    storeId: ownerUser.storeId,
+    userId: ownerUser.id,
+    scopeKey: `${ownerUser.storeId}:${ownerUser.id}`,
+    deviceId: deviceUuid,
+    createdAt: '2026-12-14T11:51:00.000Z',
+    status: OUTBOX_STATUS.FAILED_REVIEW,
+    attempts: 2,
+    manualReviewRequired: true,
+    lastErrorCode: 'UNMAPPED_PRODUCT_UNIT',
+    lastErrorClass: 'permanent',
+    payload: {
+      id: saleUuid,
+      storeId: ownerUser.storeId,
+      userId: ownerUser.id,
+      createdAt: '2026-12-14T11:51:00.000Z',
+      receiptNumber: 'R-LOCAL-TUNA',
+      paymentMethod: 'cash',
+      subtotalCentavos: 3500,
+      discountCentavos: 0,
+      totalCentavos: 3500,
+      amountReceivedCentavos: 5000,
+      changeCentavos: 1500,
+      items: [{ key: '1', productId, unit: '', unitId: productId, name: 'Century Tuna 155g', quantity: 1, conversionFactor: 1, unitPriceCentavos: 3500, subtotalCentavos: 3500 }],
+    },
+  })
+
+  const recovered = await repairAndRecoverOutboxOperations(ownerUser)
+  expect(recovered).toBe(1)
+
+  const queuedAfterRepair = await db.pendingSync.get(opUuid)
+  expect(queuedAfterRepair.status).toBe(OUTBOX_STATUS.READY_FOR_SYNC)
+  expect(queuedAfterRepair.manualReviewRequired).toBe(false)
+  expect(queuedAfterRepair.attempts).toBe(0)
+  expect(queuedAfterRepair.payload.items[0].unit).toBe('piece')
+
+  const mockClient = {
+    auth: {
+      getSession: vi.fn(async () => ({ data: { session: { access_token: 'tok-owner', user: { id: ownerUser.id } } }, error: null })),
+      getUser: vi.fn(async () => ({ data: { user: { id: ownerUser.id } }, error: null })),
+    },
+    rpc: vi.fn(async (name, args) => {
+      if (name === 'register_store_device') return { data: deviceUuid, error: null }
+      if (name === 'assert_store_device') return { data: { store_id: ownerUser.storeId, user_id: ownerUser.id, device_id: deviceUuid, role: 'owner', status: 'active' }, error: null }
+      if (name === 'complete_sale') return { data: { status: 'applied', sale_id: '9001', receipt_number: `R-${saleUuid}`, total: '35.00' }, error: null }
+      if (name === 'begin_store_sync_snapshot') return { data: snapshotUuid, error: null }
+      if (name === 'read_store_sync_snapshot') {
+        const rows = args.section === 'products'
+          ? [{ id: productId, catalogProductId: 501, storeId: ownerUser.storeId, name: 'Century Tuna 155g', stockBase: 14, stockVersion: 0, units: [{ id: productId, serverUnitId: productId, serverVariantId: productId, label: 'Can', factor: 1, priceCentavos: 3500 }] }]
+          : args.section === 'transactions'
+            ? [{ id: '9001', storeId: ownerUser.storeId, operationId: opUuid, actorId: ownerUser.id, createdAt: '2026-12-14T11:51:00.000Z', receiptNumber: `R-${saleUuid}`, paymentMethod: 'cash', subtotalCentavos: 3500, discountCentavos: 0, totalCentavos: 3500, amountReceivedCentavos: 5000, changeCentavos: 1500, items: [{ key: '1', productId, unitId: productId, name: 'Century Tuna 155g', unitLabel: 'Can', quantity: 1, conversionFactor: 1, unitPriceCentavos: 3500, subtotalCentavos: 3500 }] }]
+            : [opUuid]
+        return { data: { snapshotId: snapshotUuid, storeId: ownerUser.storeId, section: args.section, offset: 0, rows, nextOffset: null }, error: null }
+      }
+      throw new Error(`Unexpected RPC ${name}`)
+    }),
+  }
+
+  const outcome = await syncService.sync(ownerUser, { client: mockClient, allowHosted: true, manual: true })
+  expect(outcome).toMatchObject({ state: 'synced', synced: 1, pending: 0 })
+  expect((await db.pendingSync.get(opUuid)).status).toBe(OUTBOX_STATUS.SYNCED)
 })

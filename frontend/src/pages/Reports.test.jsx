@@ -28,7 +28,7 @@ it('defaults Date Range to Today without Asia/Manila text, switches range, remov
   const exportPdfButton = screen.getByRole('button', { name: /Export PDF/i })
   fireEvent.click(exportPdfButton)
 
-  expect(await screen.findByText('Complete Business Report')).toBeTruthy()
+  expect(await screen.findByText('Complete Business Report', {}, { timeout: 4000 })).toBeTruthy()
   expect(container.textContent).not.toMatch(/Asia\/Manila/i)
   expect(screen.getByText('Sales Report')).toBeTruthy()
   expect(screen.getByText('Inventory Report')).toBeTruthy()

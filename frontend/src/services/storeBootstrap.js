@@ -97,6 +97,9 @@ function buildStaffNameMap(users = []) {
   return { map, recordObj }
 }
 
+const bootstrapInFlightByStore = new Map()
+const lastBootstrapNotifyByStore = new Map()
+
 /**
  * Pulls the authoritative 10-table store snapshot from `GET /api/stores/:storeId/bootstrap`
  * and reconciles local Dexie (`storeProducts`, `products`, `storeTransactions`,
@@ -130,6 +133,12 @@ export async function bootstrapStoreFromCloud({
 
   const scope = getLocalScope(user)
   const storeId = normalizeStoreKey(scope.storeId)
+
+  if (fetchImpl === globalThis.fetch && bootstrapInFlightByStore.has(storeId)) {
+    return bootstrapInFlightByStore.get(storeId)
+  }
+
+  const execute = (async () => {
 
   let response
   try {
@@ -463,7 +472,12 @@ export async function bootstrapStoreFromCloud({
   invalidateAnalyticsCache(storeId)
 
   if (notify && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('grosari:remote-sync', { detail: { storeId, source: 'bootstrap' } }))
+    const now = Date.now()
+    const lastSent = lastBootstrapNotifyByStore.get(storeId) || 0
+    if (now - lastSent >= 2000) {
+      lastBootstrapNotifyByStore.set(storeId, now)
+      window.dispatchEvent(new CustomEvent('grosari:remote-sync', { detail: { storeId, source: 'bootstrap' } }))
+    }
   }
 
   return {
@@ -475,4 +489,15 @@ export async function bootstrapStoreFromCloud({
     gcash: (payload.gcash || []).length,
     eload: (payload.eload || []).length,
   }
+  })()
+
+  if (fetchImpl === globalThis.fetch) {
+    bootstrapInFlightByStore.set(storeId, execute)
+    try {
+      return await execute
+    } finally {
+      bootstrapInFlightByStore.delete(storeId)
+    }
+  }
+  return execute
 }

@@ -1,7 +1,8 @@
 import { db, getScopedRecords, getStoreScopedRecords } from '../database/localDb'
 import { belongsToScope, getLocalScope } from '../database/localScope'
-import { cachedDevice, deviceKey } from '../database/deviceIdentity'
+import { cachedDevice, deviceKey, isEntityId } from '../database/deviceIdentity'
 import { OUTBOX_STATUS } from '../database/outboxState'
+import { normalizeProductUnit } from '../utils/units'
 import { registerDevice } from './deviceAuthorization'
 import { createHostedSyncAdapter } from './hostedSyncAdapter'
 import { createSyncEngine } from './syncEngine'
@@ -59,10 +60,151 @@ function saveSyncDiagnostics(scope, patch, storage = globalThis.localStorage) {
   }
 }
 
+const RECOVERABLE_OUTBOX_ERROR_CODES = new Set([
+  'DEVICE_UNKNOWN',
+  'DEVICE_REVOKED',
+  'AUTH_REQUIRED',
+  'UNKNOWN_OUTCOME',
+  'UNMAPPED_PRODUCT_UNIT',
+  'UNIT_MAPPING_CONFLICT',
+])
+
+/**
+ * Automatically repairs queued sales stuck in FAILED_REVIEW / permanent errors
+ * (for example, UNMAPPED_PRODUCT_UNIT from legacy product records or missing unit fields)
+ * by normalizing every line unit and backfilling server unit/variant IDs before re-queuing.
+ */
+export async function repairAndRecoverOutboxOperations(user) {
+  if (!user?.id || !user?.storeId) return 0
+  const scope = getLocalScope(user)
+  let recoveredCount = 0
+
+  await db.transaction('rw', db.pendingSync, db.storeProducts, db.products, async () => {
+    const storeProducts = await db.storeProducts.where('storeId').equals(scope.storeId).toArray()
+    const legacyProducts = await db.products.where('storeId').equals(scope.storeId).toArray().catch(() => [])
+    const productById = new Map()
+
+    const normalizeAndIndexProduct = async (product, sourceTable) => {
+      if (!product) return null
+      const idStr = String(product.id ?? product.catalogProductId ?? '')
+      const entityId = product.serverVariantId
+        ?? (isEntityId(product.catalogProductId) ? String(product.catalogProductId) : isEntityId(idStr) ? idStr : null)
+      const fallbackUnit = normalizeProductUnit(product.baseUnit || product.unitCode || 'piece', 'piece')
+      let changed = false
+      const normalizedUnits = Array.isArray(product.units)
+        ? product.units.map((u) => {
+            const nextServerUnitId = u.serverUnitId ?? (isEntityId(u.unitId) ? String(u.unitId) : isEntityId(u.id) ? String(u.id) : entityId)
+            const nextServerVariantId = u.serverVariantId ?? entityId
+            const nextUnit = normalizeProductUnit(u.unit ?? u.unitCode ?? u.label, fallbackUnit)
+            if (nextServerUnitId !== u.serverUnitId || nextServerVariantId !== u.serverVariantId || nextUnit !== u.unit) {
+              changed = true
+            }
+            return {
+              ...u,
+              unit: nextUnit,
+              ...(nextServerUnitId ? { serverUnitId: nextServerUnitId } : {}),
+              ...(nextServerVariantId ? { serverVariantId: nextServerVariantId } : {}),
+            }
+          })
+        : []
+      const patched = {
+        ...product,
+        unit: normalizeProductUnit(product.unit ?? product.baseUnit ?? product.unitCode, 'piece'),
+        ...(entityId && !product.serverVariantId ? { serverVariantId: entityId } : {}),
+        units: normalizedUnits,
+      }
+      if (entityId && !product.serverVariantId) changed = true
+      if (changed) {
+        if (sourceTable === 'storeProducts') {
+          await db.storeProducts.put({ ...patched, storeId: scope.storeId })
+        } else {
+          await db.products.put(patched)
+        }
+      }
+      if (idStr) productById.set(idStr, patched)
+      if (product.catalogProductId != null) productById.set(String(product.catalogProductId), patched)
+      return patched
+    }
+
+    for (const p of legacyProducts) await normalizeAndIndexProduct(p, 'products')
+    for (const p of storeProducts) {
+      const normalized = await normalizeAndIndexProduct(p, 'storeProducts')
+      if (normalized && !storeProducts.some((row) => String(row.id) === String(normalized.id))) {
+        await db.storeProducts.put({ ...normalized, storeId: scope.storeId })
+      }
+    }
+
+    // Backfill any owner-only products into storeProducts if missing
+    for (const p of legacyProducts) {
+      if (p.id && !storeProducts.some((row) => String(row.id) === String(p.id))) {
+        const indexed = productById.get(String(p.id)) || p
+        await db.storeProducts.put({ ...indexed, storeId: scope.storeId })
+      }
+    }
+
+    const events = await db.pendingSync.where('scopeKey').equals(scope.scopeKey).toArray()
+    for (const event of events) {
+      if (!belongsToScope(event, scope) || event.status === OUTBOX_STATUS.SYNCED) continue
+      const isUnitError = event.lastErrorCode === 'UNMAPPED_PRODUCT_UNIT' || event.lastErrorCode === 'UNIT_MAPPING_CONFLICT'
+      const isPermanentRecoverable = event.lastErrorClass === 'permanent' && (isUnitError || !event.lastErrorCode)
+      const isFailedReviewRecoverable = event.status === OUTBOX_STATUS.FAILED_REVIEW && RECOVERABLE_OUTBOX_ERROR_CODES.has(event.lastErrorCode)
+      const isConflictRecoverable = event.status === OUTBOX_STATUS.CONFLICT && event.lastErrorCode === 'UNIT_MAPPING_CONFLICT'
+      const hasMissingItemUnit = Array.isArray(event.payload?.items) && event.payload.items.some((line) => !line?.unit || !line?.unitId)
+
+      if (!isUnitError && !isPermanentRecoverable && !isFailedReviewRecoverable && !isConflictRecoverable && !hasMissingItemUnit) {
+        continue
+      }
+
+      const items = Array.isArray(event.payload?.items)
+        ? event.payload.items.map((line) => {
+            const matchedProduct = productById.get(String(line.productId ?? '')) || null
+            const matchedUnit = matchedProduct?.units?.find((u) => String(u.id) === String(line.unitId))
+              || (matchedProduct?.units?.length === 1 ? matchedProduct.units[0] : matchedProduct?.units?.[0])
+              || null
+            const resolvedUnitId = line.unitId ?? matchedUnit?.id ?? (matchedProduct ? String(matchedProduct.id) : null)
+            const fallbackUnit = matchedProduct?.baseUnit || matchedProduct?.unit || matchedUnit?.label || 'piece'
+            const normalizedUnit = normalizeProductUnit(line.unit ?? line.unitLabel, fallbackUnit)
+            return {
+              ...line,
+              ...(resolvedUnitId ? { unitId: resolvedUnitId } : {}),
+              unit: normalizedUnit,
+              unitLabel: line.unitLabel || matchedUnit?.label || normalizedUnit,
+              conversionFactor: line.conversionFactor ?? matchedUnit?.factor ?? 1,
+            }
+          })
+        : event.payload?.items
+
+      const shouldResetStatus = isUnitError || isPermanentRecoverable || isFailedReviewRecoverable || isConflictRecoverable
+      const updatedEvent = {
+        ...event,
+        payload: event.payload ? { ...event.payload, items } : event.payload,
+        ...(isUnitError || isPermanentRecoverable ? { hostedRequest: undefined } : {}),
+        ...(shouldResetStatus
+          ? {
+              status: OUTBOX_STATUS.READY_FOR_SYNC,
+              manualReviewRequired: false,
+              attempts: 0,
+              lastErrorCode: null,
+              lastErrorClass: null,
+              nextRetryAt: null,
+              leaseToken: null,
+              leaseExpiresAt: null,
+            }
+          : {}),
+      }
+      await db.pendingSync.put(updatedEvent)
+      if (shouldResetStatus) recoveredCount += 1
+    }
+  })
+
+  return recoveredCount
+}
+
 export async function ensureRegisteredStoreDevice({ user, client = supabase, label = 'POS Browser Terminal', allowHosted, forceReRegister = false } = {}) {
   const enabled = isHostedSyncEnabled({ allowHosted })
   if (!enabled) return null
   const scope = getLocalScope(user)
+  await repairAndRecoverOutboxOperations(user).catch(() => 0)
   if (forceReRegister) {
     try { globalThis.localStorage?.removeItem(deviceKey(user)) } catch { /* ignore */ }
   }
@@ -77,13 +219,13 @@ export async function ensureRegisteredStoreDevice({ user, client = supabase, lab
     for (const event of events) {
       if (belongsToScope(event, scope) && event.status !== OUTBOX_STATUS.SYNCED) {
         const needsDevice = !event.deviceId || (forceReRegister && event.deviceId !== device.deviceId)
-        const recoverableFailure = event.status === OUTBOX_STATUS.FAILED_REVIEW && ['DEVICE_UNKNOWN', 'DEVICE_REVOKED', 'AUTH_REQUIRED', 'UNKNOWN_OUTCOME'].includes(event.lastErrorCode)
+        const recoverableFailure = event.status === OUTBOX_STATUS.FAILED_REVIEW && RECOVERABLE_OUTBOX_ERROR_CODES.has(event.lastErrorCode)
         if (needsDevice || recoverableFailure) {
           await db.pendingSync.update(event.id, {
             deviceId: device.deviceId,
             ...(event.hostedRequest ? { hostedRequest: { ...event.hostedRequest, deviceId: device.deviceId } } : {}),
             ...(recoverableFailure || event.status === OUTBOX_STATUS.RETRY_PENDING
-              ? { status: OUTBOX_STATUS.READY_FOR_SYNC, nextRetryAt: null, lastErrorCode: null, lastErrorClass: null }
+              ? { status: OUTBOX_STATUS.READY_FOR_SYNC, manualReviewRequired: false, attempts: 0, nextRetryAt: null, lastErrorCode: null, lastErrorClass: null }
               : {}),
           })
         }

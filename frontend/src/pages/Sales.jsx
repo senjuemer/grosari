@@ -33,10 +33,15 @@ export default function Sales() {
     setPage(1)
   }, [debouncedQuery])
 
+  const userId = user?.id ?? null
+  const storeId = user?.storeId ?? null
+  const storeRole = user?.storeRole ?? null
+
   useEffect(() => {
     let active = true
+    const actor = userId && storeId ? { ...user, id: userId, storeId, storeRole } : user
     const load = () => {
-      getStoreSales(user)
+      getStoreSales(actor)
         .then((rows) => { if (active) setSales(rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))) })
         .catch(() => {})
     }
@@ -44,7 +49,8 @@ export default function Sales() {
     window.addEventListener('grosari:sync-completed', load)
     window.addEventListener('grosari:remote-sync', load)
     return () => { active = false; window.removeEventListener('grosari:sync-completed', load); window.removeEventListener('grosari:remote-sync', load) }
-  }, [user])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, storeId, storeRole])
 
   const filtered = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase()

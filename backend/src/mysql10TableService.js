@@ -16,6 +16,7 @@ import {
   normalizeSecurityAnswer,
   normalizeSecurityQuestion,
   normalizeUsername,
+  normalizeProductUnit,
   resolveManilaDateBounds,
   sanitizeEloadRow,
   sanitizeGcashRow,
@@ -45,6 +46,7 @@ export {
   normalizeSecurityAnswer,
   normalizeSecurityQuestion,
   normalizeUsername,
+  normalizeProductUnit,
   resolveManilaDateBounds,
   sanitizeEloadRow,
   sanitizeGcashRow,
@@ -523,7 +525,12 @@ export async function executeMysqlPosCheckout(poolOrConn, {
         unitPrice,
         lineTotal,
         baseUnitCostSnapshot: baseCost,
-        unitLabelSnapshot: String(item.unitLabel || item.unit_label || product.unit_label || 'Piece').slice(0, 40),
+        unitLabelSnapshot: String(
+          item.unitLabel
+          || item.unit_label
+          || normalizeProductUnit(item.unit ?? product.unit_label ?? product.unit_code, 'piece')
+          || 'piece',
+        ).slice(0, 40),
       })
     }
 

@@ -15,7 +15,8 @@ import PageHeader from '../components/common/PageHeader'
 import { useAuth } from '../context/AuthContext'
 import { addReconciliationNote, getReconciliationNotes, getScopedReconciliationEvents } from '../database/reconciliation'
 import { getSyncDiagnostics, isHostedSyncEnabled, syncService } from '../services/sync'
-import { deriveSyncStatusSummary, formatPhaseLabel } from '../services/syncStatus'
+import { deriveSyncStatusSummary, describeSyncError, formatSyncQueueStatus } from '../services/syncStatus'
+import { formatPeso } from '../utils/currency'
 import { useStoreProfile } from '../services/storeProfile'
 import { createMysqlSyncClient, listMysqlSyncClients, revokeMysqlSyncClient } from '../services/mysqlSyncClients'
 import { fetchBackendDualDbStatus } from '../services/expressSyncClient'
@@ -76,6 +77,7 @@ export default function SyncCenter({ embedded = false }) {
   const [syncing, setSyncing] = useState(false)
   const [progressStep, setProgressStep] = useState('')
   const [showDiagnostics, setShowDiagnostics] = useState(false)
+  const [expandedTechIds, setExpandedTechIds] = useState({})
   const [diagnostics, setDiagnostics] = useState(() =>
     user ? getSyncDiagnostics(user) : { lastSyncedAt: null, lastErrorCode: null, lastErrorMessage: null },
   )
@@ -382,7 +384,7 @@ export default function SyncCenter({ embedded = false }) {
         ? 'Retry synchronization'
         : summary.key === 'up_to_date'
           ? 'Check updates'
-          : 'Synchronize now'
+          : 'Sync Now'
   const Container = embedded ? 'section' : 'main'
 
   return (
@@ -434,11 +436,6 @@ export default function SyncCenter({ embedded = false }) {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className={`text-lg font-black ${toneConfig.title}`}>{summary.headline}</h2>
-                {summary.errorPhase && (
-                  <span className="rounded-full bg-white/80 px-2.5 py-0.5 text-[11px] font-bold text-rose-700">
-                    Phase: {formatPhaseLabel(summary.errorPhase)}
-                  </span>
-                )}
               </div>
               <p className={`mt-1 text-sm ${toneConfig.sub}`}>{summary.subtitle}</p>
               {summary.errorGuide?.action && (
@@ -497,7 +494,7 @@ export default function SyncCenter({ embedded = false }) {
             className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900"
           >
             <ChevronDown size={15} className={`transition ${showDiagnostics ? 'rotate-180' : ''}`} />
-            <span>{showDiagnostics ? 'Hide diagnostic details' : 'View diagnostic details'}</span>
+            <span>{showDiagnostics ? 'Hide technical details' : 'Technical Details'}</span>
           </button>
 
           {showDiagnostics && (
@@ -699,48 +696,81 @@ export default function SyncCenter({ embedded = false }) {
           </h3>
         </div>
         <div className="space-y-3">
-          {queue.map((item) => (
-            <article key={item.operationId} className="rounded-2xl border border-slate-200 bg-white p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-bold text-slate-900">Operation {item.operationId || 'unidentified'}</p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Sale {item.saleId || 'unidentified'} · Created {item.createdAt ? formatTimestamp(item.createdAt) : 'unknown'}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Attempts {item.attempts} · Error class {item.lastErrorClass || 'none'} · Review required: {item.manualReviewRequired ? 'yes' : 'no'}
-                  </p>
+          {queue.map((item) => {
+            const techOpen = Boolean(expandedTechIds[item.operationId])
+            const itemCount = Array.isArray(item.payload?.items) ? item.payload.items.length : 0
+            const totalText = Number.isFinite(Number(item.payload?.totalCentavos))
+              ? formatPeso(item.payload.totalCentavos)
+              : null
+            const itemGuide = item.lastErrorCode ? describeSyncError(item.lastErrorCode) : null
+            const statusLabel = formatSyncQueueStatus(item.status)
+            return (
+              <article key={item.operationId} className="rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">
+                      {item.saleId ? `POS Sale · ${formatTimestamp(item.createdAt)}` : `Store Update · ${formatTimestamp(item.createdAt)}`}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {[
+                        itemCount > 0 ? `${itemCount} item${itemCount === 1 ? '' : 's'}` : null,
+                        totalText,
+                        !itemCount && !totalText ? 'Saved safely on this device' : null,
+                      ].filter(Boolean).join(' · ')}
+                    </p>
+                  </div>
+                  <span className={`rounded-full px-3 py-1 text-xs font-bold ${item.status === 'SYNCED' ? 'bg-emerald-50 text-emerald-700' : ['CONFLICT', 'FAILED_REVIEW'].includes(item.status) ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-800'}`}>
+                    {statusLabel}
+                  </span>
                 </div>
-                <span className={`rounded-full px-3 py-1 text-xs font-bold ${item.status === 'SYNCED' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
-                  {item.status}
-                </span>
-              </div>
-              {item.lastErrorCode && <p className="mt-2 text-xs font-semibold text-rose-700">Review code: {item.lastErrorCode}</p>}
-              {item.manualReviewRequired && (
-                <>
-                  <div className="mt-3 space-y-2">
-                    {(notes[item.operationId] || []).map((note) => (
-                      <p key={note.id} className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600">
-                        {note.note} · {formatTimestamp(note.createdAt)}
-                      </p>
-                    ))}
-                  </div>
-                  <div className="mt-3 flex gap-2">
-                    <input
-                      value={noteDrafts[item.operationId] || ''}
-                      onChange={(event) => setNoteDrafts((current) => ({ ...current, [item.operationId]: event.target.value }))}
-                      maxLength={1000}
-                      placeholder="Add a local review note"
-                      className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs"
-                    />
-                    <button onClick={() => void saveNote(item.operationId)} className="rounded-lg bg-slate-700 px-3 py-2 text-xs font-bold text-white">
-                      Save note
-                    </button>
-                  </div>
-                </>
-              )}
-            </article>
-          ))}
+                {itemGuide && (
+                  <p className="mt-2 rounded-xl bg-rose-50/70 px-3 py-2 text-xs font-medium text-rose-800">
+                    {itemGuide.explanation}
+                  </p>
+                )}
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedTechIds((prev) => ({ ...prev, [item.operationId]: !prev[item.operationId] }))}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+                  >
+                    {techOpen ? 'Hide Technical Details' : 'Technical Details'}
+                  </button>
+                  {techOpen && (
+                    <div className="mt-2 space-y-1 rounded-xl border border-slate-100 bg-slate-50 p-3 text-[11px] text-slate-600">
+                      <p>Operation ID: {item.operationId || 'unidentified'}</p>
+                      <p>Sale ID: {item.saleId || 'unidentified'}</p>
+                      <p>Attempts: {item.attempts ?? 0} · Error class: {item.lastErrorClass || 'none'} · Review required: {item.manualReviewRequired ? 'yes' : 'no'}</p>
+                      {item.lastErrorCode && <p>Code: {item.lastErrorCode}</p>}
+                    </div>
+                  )}
+                </div>
+                {item.manualReviewRequired && (
+                  <>
+                    <div className="mt-3 space-y-2">
+                      {(notes[item.operationId] || []).map((note) => (
+                        <p key={note.id} className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600">
+                          {note.note} · {formatTimestamp(note.createdAt)}
+                        </p>
+                      ))}
+                    </div>
+                    <div className="mt-3 flex gap-2">
+                      <input
+                        value={noteDrafts[item.operationId] || ''}
+                        onChange={(event) => setNoteDrafts((current) => ({ ...current, [item.operationId]: event.target.value }))}
+                        maxLength={1000}
+                        placeholder="Add a local review note"
+                        className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                      />
+                      <button onClick={() => void saveNote(item.operationId)} className="rounded-lg bg-slate-700 px-3 py-2 text-xs font-bold text-white">
+                        Save note
+                      </button>
+                    </div>
+                  </>
+                )}
+              </article>
+            )
+          })}
           {!queue.length && (
             <p className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center text-sm text-slate-500">
               No local sales waiting in the synchronization queue.
