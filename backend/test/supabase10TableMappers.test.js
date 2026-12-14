@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { once } from 'node:events'
 import express from 'express'
 import { fromDbPhMobile, toDbPhMobile } from '../src/utils/phMobile.js'
@@ -636,7 +637,7 @@ test('GET /api/stores/:storeId/bootstrap returns complete 10-table snapshot with
           if (table === 'users') {
             data = [{ user_id: 1, store_id: 10, username: 'owner1', first_name: 'Maria', last_name: 'Santos', role: 'owner', status: 'active' }]
           } else if (table === 'products') {
-            data = [{ product_id: 50, store_id: 10, name: 'Milo', purchase_cost: 6, selling_price: 8 }]
+            data = [{ product_id: 50, store_id: 10, name: 'Milo', purchase_cost: 6, selling_price: 8, image_path: '10/50/product.jpg' }]
           } else if (table === 'inventory') {
             data = [{ inventory_id: 5, product_id: 50, store_id: 10, quantity: 15, reorder_level: 3 }]
           } else if (table === 'pos') {
@@ -686,6 +687,8 @@ test('GET /api/stores/:storeId/bootstrap returns complete 10-table snapshot with
     assert.equal(ownerBody.gcashQrUrl, 'https://signed.example/store-gcash-qr/10/qr.png')
     assert.equal(ownerBody.products[0].purchase_cost, 6)
     assert.equal(ownerBody.products[0].quantity, 15)
+    assert.equal(ownerBody.products[0].imageUrl, 'https://signed.example/product-images/10/50/product.jpg')
+    assert.equal(ownerBody.products[0].image_url, 'https://signed.example/product-images/10/50/product.jpg')
     assert.equal(ownerBody.sales.length, 2)
     assert.equal(ownerBody.sales[0].base_unit_cost_snapshot, 6)
     assert.equal(ownerBody.utang.length, 1)
@@ -703,7 +706,109 @@ test('GET /api/stores/:storeId/bootstrap returns complete 10-table snapshot with
     assert.equal(cashierBody.sales.length, 1)
     assert.equal(cashierBody.sales[0].sale_id, 101)
     assert.equal('base_unit_cost_snapshot' in cashierBody.sales[0], false)
+    assert.equal(cashierBody.products[0].imageUrl, 'https://signed.example/product-images/10/50/product.jpg')
   } finally {
     await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('syncRouter validates configurable sync schedule (10m-24h) and createApp gates isLocalDesktopMysqlEnv by host', async () => {
+  const syncInserts = []
+  const dbClient = {
+    from(table) {
+      let op = 'select'
+      let row = null
+      const b = {
+        select() { return b },
+        insert(r) { op = 'insert'; row = r; return b },
+        eq() { return b },
+        order() { return b },
+        limit() { return b },
+        then(res, rej) {
+          if (op === 'insert' && table === 'sync') syncInserts.push(row)
+          return Promise.resolve({ data: [], error: null }).then(res, rej)
+        },
+      }
+      return b
+    },
+  }
+  const authStack = {
+    requireSupabaseAuth(req, _res, next) { req.supabaseAuth = { userId: '1', role: 'owner' }; next() },
+    requireStoreMembership() { return (_req, _res, next) => next() },
+    requireStorePermission() {
+      return (req, _res, next) => { req.storeAuthorization = { storeId: '10', role: 'owner' }; next() }
+    },
+  }
+  const app = express()
+  app.use('/api', express.json(), createSyncRouter({ authStack, clientFactory: () => dbClient }))
+  const hostedApp = createApp({
+    nodeEnv: 'test',
+    backendMode: 'supabase',
+    supabaseUrl: 'https://example.supabase.co',
+    supabasePublishableKey: 'sb_publishable_12345678901234567890',
+    supabaseServiceRoleKey: 'sb_secret_test_key_1234567890',
+    clientOrigins: [],
+    database: { host: '127.0.0.1', database: 'grosari_local' },
+    rateLimit: { windowMs: 60_000, max: 100 },
+  })
+  const s1 = app.listen(0, '127.0.0.1')
+  const s2 = hostedApp.listen(0, '127.0.0.1')
+  await Promise.all([once(s1, 'listening'), once(s2, 'listening')])
+  try {
+    const base = `http://127.0.0.1:${s1.address().port}`
+    const badLow = await fetch(`${base}/api/stores/10/sync/schedule`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true, intervalMinutes: 5 }),
+    })
+    assert.equal(badLow.status, 400)
+
+    const badHigh = await fetch(`${base}/api/stores/10/sync/schedule`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true, intervalMinutes: 1441 }),
+    })
+    assert.equal(badHigh.status, 400)
+
+    const okSave = await fetch(`${base}/api/stores/10/sync/schedule`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true, intervalMinutes: 360 }),
+    })
+    assert.equal(okSave.status, 200)
+    const savedBody = await okSave.json()
+    assert.equal(savedBody.intervalMinutes, 360)
+    assert.equal(syncInserts[0].entity_type, 'sync_schedule:1:360')
+
+    const readBack = await (await fetch(`${base}/api/stores/10/sync/schedule`)).json()
+    assert.equal(readBack.intervalMinutes, 360)
+
+    // Localhost vs non-local host detection on /api/sync/status
+    const localStat = await (await fetch(`http://127.0.0.1:${s2.address().port}/api/sync/status`)).json()
+    assert.equal(localStat.isLocalDesktopMysqlEnv, true)
+
+    const remoteStat = await new Promise((resolve, reject) => {
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port: s2.address().port,
+        path: '/api/sync/status',
+        method: 'GET',
+        headers: { Host: 'grosari-backend.onrender.com' },
+      }, (res) => {
+        let data = ''
+        res.on('data', (chunk) => { data += chunk })
+        res.on('end', () => {
+          try { resolve(JSON.parse(data)) } catch (err) { reject(err) }
+        })
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    assert.equal(remoteStat.isLocalDesktopMysqlEnv, false)
+  } finally {
+    await Promise.all([
+      new Promise((resolve) => s1.close(resolve)),
+      new Promise((resolve) => s2.close(resolve)),
+    ])
   }
 })

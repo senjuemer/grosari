@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import SyncCenter from './SyncCenter'
 
@@ -74,5 +74,75 @@ describe('SyncCenter', () => {
     expect(await screen.findByRole('heading', { name: 'No local changes pending — Cloud refresh failed.' })).toBeTruthy()
     expect(screen.queryByRole('heading', { name: /Up to date/i })).toBeNull()
     expect(screen.getByRole('button', { name: /Retry synchronization/i })).toBeTruthy()
+  })
+
+  it('hides Local MySQL Mirror Sync in hosted cloud mode and validates 10m to 24h Scheduled Auto-Sync intervals', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', 'https://grosari-backend.onrender.com')
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (String(url).includes('/api/sync/status')) {
+        return {
+          ok: true,
+          json: async () => ({ isLocalDesktopMysqlEnv: false, mysqlMirrorEnabled: false }),
+        }
+      }
+      return {
+        ok: true,
+        json: async () => ({ enabled: true, intervalMinutes: 10 }),
+      }
+    }))
+
+    render(
+      <MemoryRouter>
+        <SyncCenter />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: /Scheduled Auto-Sync/i })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: /Local MySQL Mirror Sync/i })).toBeNull()
+
+    const valInput = screen.getByLabelText('Sync interval value')
+    const unitSelect = screen.getByLabelText('Sync interval unit')
+    fireEvent.change(unitSelect, { target: { value: 'minutes' } })
+    fireEvent.change(valInput, { target: { value: '5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Schedule' }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+
+    fireEvent.change(unitSelect, { target: { value: 'hours' } })
+    fireEvent.change(valInput, { target: { value: '6' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Schedule' }))
+    await waitFor(() => expect(screen.getByText(/Every 6 hours/i)).toBeTruthy())
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('shows Local MySQL Mirror Sync only when connected to local desktop localhost backend with MySQL enabled', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:4000')
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (String(url).includes('/api/sync/status')) {
+        return {
+          ok: true,
+          json: async () => ({
+            isLocalDesktopMysqlEnv: true,
+            mysqlMirrorEnabled: true,
+            supabaseAvailable: true,
+            mysqlAvailable: true,
+          }),
+        }
+      }
+      if (String(url).includes('/sync/clients')) {
+        return { ok: true, json: async () => ({ clients: [] }) }
+      }
+      return { ok: true, json: async () => ({ enabled: true, intervalMinutes: 10 }) }
+    }))
+
+    render(
+      <MemoryRouter>
+        <SyncCenter />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: /Local MySQL Mirror Sync/i })).toBeTruthy()
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
   })
 })

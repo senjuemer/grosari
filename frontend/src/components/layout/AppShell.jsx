@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Store, X } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { getSyncDiagnostics, isHostedSyncEnabled, syncService } from '../../services/sync'
+import { fetchStoreSyncSchedule, getStoreSyncSchedule } from '../../services/syncSchedule'
 import Header from './Header'
 import Sidebar, { MAIN_NAV_ITEMS } from './Sidebar'
 import { useAuth } from '../../context/AuthContext'
@@ -33,15 +34,16 @@ export default function AppShell() {
   const periodicTimerRef = useRef(null)
   const mutationTimerRef = useRef(null)
   const updatePending = useCallback(async () => {
-    if (!user) { setPending(0); return }
+    if (!user) { setPending(0); return 0 }
     const count = await syncService.pendingCount(user)
-    setPending(count)
+    setPending((prev) => (prev === count ? prev : count))
     if (!navigator.onLine) {
       setSyncState(count > 0 ? 'offline-pending' : 'offline')
     }
+    return count
   }, [user])
 
-  const runCloudSync = useCallback(async ({ manual = false } = {}) => {
+  const runCloudSync = useCallback(async ({ manual = false, quiet = !manual } = {}) => {
     if (!user?.storeId || !isHostedSyncEnabled()) {
       await updatePending()
       return null
@@ -51,11 +53,14 @@ export default function AppShell() {
       return null
     }
     if (manual) backoffFailuresRef.current = 0
-    setSyncState('syncing')
+    const pendingBefore = await syncService.pendingCount(user).catch(() => 0)
+    if (!quiet || pendingBefore > 0) {
+      setSyncState('syncing')
+    }
     const outcome = await syncService.sync(user, { manual })
     const count = await syncService.pendingCount(user)
     const diag = getSyncDiagnostics(user)
-    setPending(count)
+    setPending((prev) => (prev === count ? prev : count))
     setLastSyncedAt(outcome?.lastSyncedAt || diag?.lastSyncedAt || null)
     if (outcome?.state === 'failed') {
       backoffFailuresRef.current = Math.min(3, backoffFailuresRef.current + 1)
@@ -67,7 +72,13 @@ export default function AppShell() {
       setSyncError('')
     }
     setSyncState(outcome?.state === 'synced' ? 'synced' : outcome?.state === 'failed' ? 'failed' : outcome?.state === 'offline' ? (count > 0 ? 'offline-pending' : 'offline') : 'idle')
-    if (outcome?.state === 'synced') {
+    const hasChanges = Boolean(
+      manual
+      || outcome?.synced > 0
+      || outcome?.downloaded?.products > 0
+      || outcome?.downloaded?.transactions > 0,
+    )
+    if (outcome?.state === 'synced' && hasChanges) {
       window.dispatchEvent(new CustomEvent('grosari:sync-completed'))
       window.dispatchEvent(new CustomEvent('grosari:remote-sync', { detail: { storeId: user.storeId, source: 'sync' } }))
     }
@@ -82,29 +93,38 @@ export default function AppShell() {
     let active = true
     const scheduleNextSync = () => {
       if (periodicTimerRef.current) clearTimeout(periodicTimerRef.current)
-      const delayMs = Math.min(160_000, 15_000 * (2 ** backoffFailuresRef.current))
+      const schedule = getStoreSyncSchedule(user?.storeId)
+      if (!schedule.enabled) return
+      const baseMs = Math.max(10, schedule.intervalMinutes) * 60_000
+      const delayMs = backoffFailuresRef.current > 0
+        ? Math.min(baseMs, 60_000 * (2 ** backoffFailuresRef.current))
+        : baseMs
       periodicTimerRef.current = setTimeout(async () => {
         if (!active) return
-        if (navigator.onLine && isHostedSyncEnabled()) {
-          await runCloudSync()
+        const latest = getStoreSyncSchedule(user?.storeId)
+        if (latest.enabled && navigator.onLine && isHostedSyncEnabled()) {
+          await runCloudSync({ quiet: true })
         }
         if (active) scheduleNextSync()
       }, delayMs)
     }
 
-    void runCloudSync().then(() => {
-      if (active) scheduleNextSync()
-    })
     if (user?.storeId && navigator.onLine && isHostedSyncEnabled()) {
+      void fetchStoreSyncSchedule({ storeId: user.storeId }).finally(() => {
+        if (active) scheduleNextSync()
+      })
+      void runCloudSync({ quiet: true })
       void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
+    } else {
+      scheduleNextSync()
     }
-    const queue = setInterval(updatePending, 3000)
+    const queue = setInterval(updatePending, 5000)
     const connected = () => {
       const isOnline = navigator.onLine
       setOnline(isOnline)
       if (isOnline) {
         backoffFailuresRef.current = 0
-        void runCloudSync().then(() => { if (active) scheduleNextSync() })
+        void runCloudSync({ quiet: true }).then(() => { if (active) scheduleNextSync() })
         if (user?.storeId) {
           void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
           void fetchAndCacheActorProfile({ user }).then(() => {
@@ -115,20 +135,8 @@ export default function AppShell() {
         void updatePending()
       }
     }
-    const onForeground = () => {
-      if (navigator.onLine && isHostedSyncEnabled()) {
-        backoffFailuresRef.current = 0
-        if (user?.storeId) {
-          void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
-          void fetchAndCacheActorProfile({ user }).then(() => {
-            window.dispatchEvent(new CustomEvent('grosari:profile-updated'))
-          }).catch(() => {})
-        }
-        void runCloudSync().then(() => { if (active) scheduleNextSync() })
-      }
-    }
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') onForeground()
+    const onScheduleUpdated = () => {
+      scheduleNextSync()
     }
     const onLocalMutation = () => {
       void updatePending()
@@ -136,12 +144,11 @@ export default function AppShell() {
       if (mutationTimerRef.current) clearTimeout(mutationTimerRef.current)
       mutationTimerRef.current = setTimeout(() => {
         backoffFailuresRef.current = 0
-        void runCloudSync()
-      }, 250)
+        void runCloudSync({ quiet: true })
+      }, 600)
     }
     window.addEventListener('online', connected); window.addEventListener('offline', connected)
-    window.addEventListener('focus', onForeground)
-    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('grosari:sync-schedule-updated', onScheduleUpdated)
     window.addEventListener('grosari:local-mutation', onLocalMutation)
     window.addEventListener('grosari:sale-completed', onLocalMutation)
 
@@ -156,8 +163,8 @@ export default function AppShell() {
       if (realtimeDebounce) clearTimeout(realtimeDebounce)
       realtimeDebounce = setTimeout(() => {
         window.dispatchEvent(new CustomEvent('grosari:remote-sync', { detail: { storeId: user.storeId, table: tableName } }))
-        void runCloudSync().catch(() => {})
-      }, 300)
+        void runCloudSync({ quiet: true }).catch(() => {})
+      }, 600)
     }
     if (user?.storeId && isHostedSyncEnabled() && typeof supabase?.channel === 'function') {
       void fetchAndCacheActorProfile({ user }).catch(() => {})
@@ -209,8 +216,7 @@ export default function AppShell() {
       if (realtimeDebounce) clearTimeout(realtimeDebounce)
       window.removeEventListener('online', connected)
       window.removeEventListener('offline', connected)
-      window.removeEventListener('focus', onForeground)
-      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('grosari:sync-schedule-updated', onScheduleUpdated)
       window.removeEventListener('grosari:local-mutation', onLocalMutation)
       window.removeEventListener('grosari:sale-completed', onLocalMutation)
       if (channel && typeof supabase?.removeChannel === 'function') {

@@ -206,7 +206,7 @@ export default function ExportPdfModal({
           {/* Date Range */}
           <div>
             <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-500">
-              Reporting Period (Asia/Manila)
+              Reporting Period
             </label>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {DATE_PRESETS.map((p) => (

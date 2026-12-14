@@ -140,7 +140,7 @@ export default function DashboardAnalytics({ snapshot }) {
             ) : <EmptyChart message="No monthly sales history yet." />}
           </ChartCard>
 
-          <ChartCard title="Sales by Hour of Day" subtitle="Peak store hours (Asia/Manila)">
+          <ChartCard title="Sales by Hour of Day" subtitle="Peak store hours">
             {charts.salesByHour.some((h) => h.salesPesos > 0) ? (
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">

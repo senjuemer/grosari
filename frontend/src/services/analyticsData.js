@@ -18,10 +18,10 @@ export const BUSINESS_TIMEZONE = 'Asia/Manila'
 export const DATE_PRESETS = [
   { id: 'today', label: 'Today' },
   { id: 'yesterday', label: 'Yesterday' },
-  { id: 'last7', label: 'Last 7 days' },
-  { id: 'last30', label: 'Last 30 days' },
-  { id: 'thisMonth', label: 'This month' },
-  { id: 'custom', label: 'Custom range' },
+  { id: 'last7', label: 'Last 7 Days' },
+  { id: 'last30', label: 'Last 30 Days' },
+  { id: 'thisMonth', label: 'This Month' },
+  { id: 'custom', label: 'Custom Range' },
 ]
 
 const manilaDateFormatter = new Intl.DateTimeFormat('en-CA', {

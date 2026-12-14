@@ -10,9 +10,10 @@ import {
 } from '../../services/stockValidation'
 
 function ProductCard({ product, onAdd, inCartBaseMilli = 0 }) {
-  const [imgFailed, setImgFailed] = useState(false)
+  const [failedSrc, setFailedSrc] = useState('')
   const unit = defaultSellingUnit(product)
-  const showImage = Boolean(product.image) && !imgFailed
+  const imgSrc = product.image || product.imageUrl || product.image_url || ''
+  const showImage = Boolean(imgSrc) && failedSrc !== imgSrc
 
   if (!unit) {
     return (
@@ -64,10 +65,11 @@ function ProductCard({ product, onAdd, inCartBaseMilli = 0 }) {
       >
         {showImage ? (
           <img
-            src={product.image}
+            key={imgSrc}
+            src={imgSrc}
             alt={`${product.name} product`}
             loading="lazy"
-            onError={() => setImgFailed(true)}
+            onError={() => setFailedSrc(imgSrc)}
             className="h-full w-full object-contain p-1"
           />
         ) : (

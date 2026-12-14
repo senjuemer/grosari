@@ -7,6 +7,7 @@ import { createResourceWriteQueue } from '../utils/storeWriteQueue.js'
 import { isSupportedEntityId } from '../supabaseClient.js'
 import { toDbPhMobile } from '../utils/phMobile.js'
 import {
+  attachProductImageUrls,
   dbId,
   executePosCheckout,
   sanitizeEloadRow,
@@ -47,7 +48,109 @@ export function createSyncRouter({
   const store = storeIdSourceFromPaths('params.storeId')
   const completedOperations = new Map()
   const syncClientsByStore = new Map()
+  const syncScheduleByStore = new Map()
+  const MIN_SCHEDULE_MINUTES = 10
+  const MAX_SCHEDULE_MINUTES = 1440
+  const DEFAULT_SCHEDULE_MINUTES = 10
   router.use(rateLimit({ windowMs: 60000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false }))
+
+  function parseScheduleEntityType(raw) {
+    const match = /^sync_schedule:(0|1):(\d+)$/.exec(String(raw || '').trim())
+    if (!match) return null
+    const minutes = Number(match[2])
+    if (!Number.isInteger(minutes) || minutes < MIN_SCHEDULE_MINUTES || minutes > MAX_SCHEDULE_MINUTES) return null
+    return {
+      enabled: match[1] === '1',
+      intervalMinutes: minutes,
+    }
+  }
+
+  router.get(
+    '/stores/:storeId/sync/schedule',
+    authStack.requireSupabaseAuth,
+    authStack.requireStorePermission(store, 'catalog.read'),
+    async (req, res) => {
+      try {
+        const storeId = String(req.storeAuthorization.storeId)
+        if (syncScheduleByStore.has(storeId)) {
+          return res.set('Cache-Control', 'no-store').json(syncScheduleByStore.get(storeId))
+        }
+        const activeClient = await Promise.resolve(
+          clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken }),
+        ).catch(() => null)
+        if (activeClient?.from) {
+          const syncQuery = activeClient
+            .from('sync')
+            .select('entity_type,created_at,synced_at')
+            .eq('store_id', dbId(storeId))
+            .order('sync_id', { ascending: false })
+            .limit(20)
+          const { data } = await Promise.resolve(syncQuery).catch(() => ({ data: [] }))
+          if (Array.isArray(data)) {
+            for (const row of data) {
+              const parsed = parseScheduleEntityType(row?.entity_type)
+              if (parsed) {
+                const payload = { ...parsed, updatedAt: row.synced_at || row.created_at || null }
+                syncScheduleByStore.set(storeId, payload)
+                return res.set('Cache-Control', 'no-store').json(payload)
+              }
+            }
+          }
+        }
+        return res.set('Cache-Control', 'no-store').json({
+          enabled: true,
+          intervalMinutes: DEFAULT_SCHEDULE_MINUTES,
+          updatedAt: null,
+        })
+      } finally {
+        clearSupabaseRequestContext(req)
+      }
+    },
+  )
+
+  router.patch(
+    '/stores/:storeId/sync/schedule',
+    authStack.requireSupabaseAuth,
+    authStack.requireStorePermission(store, 'settings.manage'),
+    async (req, res) => {
+      try {
+        const storeId = String(req.storeAuthorization.storeId)
+        const rawMinutes = Number(req.body?.intervalMinutes)
+        const enabled = req.body?.enabled !== false
+        if (!Number.isInteger(rawMinutes) || rawMinutes < MIN_SCHEDULE_MINUTES || rawMinutes > MAX_SCHEDULE_MINUTES) {
+          return res.status(400).json({
+            error: 'INVALID_SYNC_INTERVAL',
+            message: 'Sync interval must be an integer between 10 minutes and 24 hours (1,440 minutes).',
+          })
+        }
+        const nowIso = new Date().toISOString()
+        const saved = {
+          enabled,
+          intervalMinutes: rawMinutes,
+          updatedAt: nowIso,
+        }
+        syncScheduleByStore.set(storeId, saved)
+
+        const activeClient = await Promise.resolve(
+          clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken }),
+        ).catch(() => null)
+        if (activeClient?.from) {
+          await Promise.resolve(activeClient.from('sync').insert({
+            store_id: dbId(storeId),
+            pos_id: null,
+            entity_type: `sync_schedule:${enabled ? '1' : '0'}:${rawMinutes}`,
+            status: 'synced',
+            created_at: nowIso,
+            synced_at: nowIso,
+          })).catch(() => {})
+        }
+        readCache?.invalidatePrefix(`store:${storeId}:`)
+        return res.set('Cache-Control', 'no-store').json(saved)
+      } finally {
+        clearSupabaseRequestContext(req)
+      }
+    },
+  )
 
   function getStoreSyncClients(storeId) {
     const key = String(storeId)
@@ -408,7 +511,10 @@ export function createSyncRouter({
               return res.status(503).json({ error: { code: 'UNKNOWN_OUTCOME', message: 'Snapshot read failed' } })
             }
             const invMap = new Map((invRes.data || []).map((i) => [String(i.product_id), i]))
-            rows = (prodRes.data || []).map((p) => sanitizeProductRow(p, role, invMap.get(String(p.product_id))))
+            rows = await attachProductImageUrls(
+              client,
+              (prodRes.data || []).map((p) => sanitizeProductRow(p, role, invMap.get(String(p.product_id)))),
+            )
           } else if (section === 'transactions') {
             const saleCols = role === 'owner'
               ? 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,base_unit_cost_snapshot,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,gcash_reference,status,created_at,pos!inner(store_id,user_id)'

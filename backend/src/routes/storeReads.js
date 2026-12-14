@@ -5,6 +5,7 @@ import { clearSupabaseRequestContext, getSupabaseRequestContext } from '../supab
 import { isSupportedEntityId } from '../supabaseClient.js'
 import { createTtlCache } from '../utils/ttlCache.js'
 import {
+  attachProductImageUrls,
   createSignedStorageUrl,
   dbId,
   GCASH_QR_BUCKET,
@@ -177,7 +178,8 @@ export function createStoreReads({
         return res.status(503).json({ message: 'Store records are unavailable.' })
       }
 
-      const rows = data.slice(0, size).map((row) => sanitizeProductRow(row, role))
+      const baseRows = data.slice(0, size).map((row) => sanitizeProductRow(row, role))
+      const rows = await attachProductImageUrls(client, baseRows)
       const last = rows.at(-1)
       const payload = { rows, nextCursor: data.length > size && last ? normalizeCursorValue(last, 'product_id') : null }
       readCache?.set(cacheKey, payload)
@@ -223,7 +225,8 @@ export function createStoreReads({
 
       const invByProductId = new Map(inventoryRes.data.map((inv) => [String(inv.product_id), inv]))
       const sliced = productsRes.data.slice(0, size)
-      const rows = sliced.map((row) => sanitizeProductRow(row, role, invByProductId.get(String(row.product_id))))
+      const baseRows = sliced.map((row) => sanitizeProductRow(row, role, invByProductId.get(String(row.product_id))))
+      const rows = await attachProductImageUrls(client, baseRows)
       const last = rows.at(-1)
       const payload = {
         rows,
@@ -570,7 +573,10 @@ export function createStoreReads({
         users: (!usersRes?.error && Array.isArray(usersRes.data))
           ? usersRes.data.filter((row) => String(row.store_id) === String(storeId)).map(sanitizeUserRow)
           : [],
-        products: rawProducts.map((row) => sanitizeProductRow(row, role, invByProductId.get(String(row.product_id)))),
+        products: await attachProductImageUrls(
+          client,
+          rawProducts.map((row) => sanitizeProductRow(row, role, invByProductId.get(String(row.product_id)))),
+        ),
         inventory: rawInventory,
         pos: (!posRes?.error && Array.isArray(posRes.data))
           ? posRes.data.filter((row) => String(row.store_id) === String(storeId))

@@ -96,6 +96,11 @@ export function mapSupabaseInventory({
       ? toCentavos(product.purchase_cost, 'purchase cost')
       : null
 
+    const resolvedImageUrl = product.imageUrl
+      || product.image_url
+      || (typeof product.image_path === 'string' && /^(?:https?:\/\/|data:image\/)/i.test(product.image_path) ? product.image_path : null)
+      || null
+
     return {
       id: idStr,
       productId: product.product_id,
@@ -114,7 +119,9 @@ export function mapSupabaseInventory({
       supplier: product.supplier || '',
       reorderLevel: inv ? requiredNumber(inv.reorder_level ?? 0, 'reorder level', { minimum: 0 }) : 0,
       expirationDate: product.expiration_date || null,
-      image: null,
+      image: resolvedImageUrl,
+      imageUrl: resolvedImageUrl,
+      image_url: resolvedImageUrl,
       imagePath: product.image_path || null,
       emoji: '📦',
       units: [

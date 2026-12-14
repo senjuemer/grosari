@@ -717,11 +717,18 @@ export function createCatalogWrites({
         if (error || !data) {
           return res.status(503).json({ message: 'Could not save product image reference.' })
         }
+        const imageUrl = await createSignedStorageUrl(client, { bucket: PRODUCT_IMAGE_BUCKET, path: objectPath }).catch(() => null)
         readCache?.invalidatePrefix(`store:${storeId}:`)
         await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'product' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({
-          data: sanitizeProductRow(data, req.storeAuthorization.role),
+          data: {
+            ...sanitizeProductRow(data, req.storeAuthorization.role),
+            imageUrl,
+            image_url: imageUrl,
+          },
           imagePath: objectPath,
+          imageUrl,
+          image_url: imageUrl,
         })
       } catch (error) {
         return res.status(error?.code === 'STORAGE_UPLOAD_FAILED' || error?.code === 'STORAGE_BUCKET_FAILED' ? 502 : 500).json({

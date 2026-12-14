@@ -46,6 +46,7 @@ export const TEN_TABLES = Object.freeze([
 
 export const AVATAR_BUCKET = 'store-avatars'
 export const GCASH_QR_BUCKET = 'store-gcash-qr'
+export const PRODUCT_IMAGE_BUCKET = 'product-images'
 export const BUSINESS_TIMEZONE = 'Asia/Manila'
 
 const PBKDF2_ITERATIONS = 100_000
@@ -563,14 +564,45 @@ export async function removeFromStorageBucket(client, { bucket, path }) {
 }
 
 export async function createSignedStorageUrl(client, { bucket, path, expiresIn = 3600 }) {
-  if (!client?.storage || !path) return null
-  const { data, error } = await client.storage.from(bucket).createSignedUrl(path, expiresIn).catch(() => ({}))
+  const clean = typeof path === 'string' ? path.trim() : ''
+  if (!clean) return null
+  if (/^(?:https?:\/\/|data:image\/)/i.test(clean)) return clean
+  if (!client?.storage) return null
+  const { data, error } = await client.storage.from(bucket).createSignedUrl(clean, expiresIn).catch(() => ({}))
   if (!error && data?.signedUrl) return data.signedUrl
   if (typeof client.storage.from(bucket).getPublicUrl === 'function') {
-    const pub = client.storage.from(bucket).getPublicUrl(path)
+    const pub = client.storage.from(bucket).getPublicUrl(clean)
     if (pub?.data?.publicUrl) return pub.data.publicUrl
   }
   return null
+}
+
+export async function attachProductImageUrls(client, rows = [], { bucket = PRODUCT_IMAGE_BUCKET, expiresIn = 3600 } = {}) {
+  if (!Array.isArray(rows) || rows.length === 0) return rows || []
+  const uniquePaths = [...new Set(
+    rows
+      .map((row) => (typeof row?.image_path === 'string' ? row.image_path.trim() : ''))
+      .filter(Boolean),
+  )]
+  if (uniquePaths.length === 0) {
+    return rows.map((row) => ({ ...row, imageUrl: null, image_url: null }))
+  }
+  const urlByPath = new Map()
+  await Promise.all(
+    uniquePaths.map(async (imgPath) => {
+      const url = await createSignedStorageUrl(client, { bucket, path: imgPath, expiresIn }).catch(() => null)
+      urlByPath.set(imgPath, url || null)
+    }),
+  )
+  return rows.map((row) => {
+    const clean = typeof row?.image_path === 'string' ? row.image_path.trim() : ''
+    const resolvedUrl = clean ? (urlByPath.get(clean) || null) : null
+    return {
+      ...row,
+      imageUrl: resolvedUrl,
+      image_url: resolvedUrl,
+    }
+  })
 }
 
 export function validateAndConvertMobile(value) {

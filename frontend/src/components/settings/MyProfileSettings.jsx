@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../../context/AuthContext'
 import { deleteUserAvatar, uploadUserAvatar, useUserProfile } from '../../services/avatarStorage'
 import { updateLocalOwnerProfile } from '../../services/mobilePinAuth'
+import ImageCropModal from '../common/ImageCropModal'
 import {
   CUSTOM_SECURITY_QUESTION_OPTION,
   SECURITY_QUESTIONS,
@@ -57,6 +58,7 @@ export default function MyProfileSettings() {
   const [lastName, setLastName] = useState(user?.lastName || '')
   const [username, setUsername] = useState(user?.username || '')
   const [busy, setBusy] = useState(false)
+  const [cropFile, setCropFile] = useState(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -138,9 +140,26 @@ export default function MyProfileSettings() {
     if (!file) return
     setError('')
     setNotice('')
+    const mime = String(file.type || '').toLowerCase()
+    if (mime && !['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(mime)) {
+      setError('Only PNG, JPEG, or WebP images are allowed.')
+      return
+    }
+    if (Number(file.size || 0) > 15 * 1024 * 1024) {
+      setError('Profile picture source file must be 15 MB or smaller.')
+      return
+    }
+    setCropFile(file)
+  }
+
+  async function handleCroppedPhotoConfirm({ file: croppedFile }) {
+    if (!croppedFile) return
+    setCropFile(null)
+    setError('')
+    setNotice('')
     setBusy(true)
     try {
-      const uploaded = await uploadUserAvatar({ user, file, previousAvatarPath: profile.avatarPath })
+      const uploaded = await uploadUserAvatar({ user, file: croppedFile, previousAvatarPath: profile.avatarPath })
       updateOfflineUserProfile({
         avatarPath: uploaded?.avatarPath ?? null,
         profile_picture: uploaded?.avatarPath ?? null,
@@ -297,7 +316,7 @@ export default function MyProfileSettings() {
             <div className="min-w-0">
               <p className="truncate font-bold text-slate-900">{displayName}</p>
               <p className="text-sm text-slate-500">{handle || roleLabel}</p>
-              <p className="mt-0.5 text-xs text-slate-400">PNG, JPEG, or WebP up to 2 MB.</p>
+              <p className="mt-0.5 text-xs text-slate-400">PNG, JPEG, or WebP · crop & zoom before saving.</p>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -587,6 +606,17 @@ export default function MyProfileSettings() {
           )}
         </div>
       </section>
+
+      <ImageCropModal
+        open={Boolean(cropFile)}
+        file={cropFile}
+        mode="avatar"
+        title="Crop profile picture"
+        outputSize={512}
+        outputType="image/jpeg"
+        onCancel={() => setCropFile(null)}
+        onConfirm={handleCroppedPhotoConfirm}
+      />
     </section>
   )
 }

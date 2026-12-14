@@ -8,7 +8,7 @@ import {
   validateGcashQrFile,
   validateQrImageReadable,
 } from '../../services/gcashQrStorage'
-import { fileToDataUrl } from '../../services/avatarStorage'
+import ImageCropModal from '../common/ImageCropModal'
 
 export default function GcashQrSettings() {
   const { user } = useAuth()
@@ -16,6 +16,7 @@ export default function GcashQrSettings() {
 
   const [accountName, setAccountName] = useState('')
   const [pendingFile, setPendingFile] = useState(null)
+  const [cropFile, setCropFile] = useState(null)
   const [previewUrl, setPreviewUrl] = useState('')
   const [qrWarning, setQrWarning] = useState('')
   const [forceUnreadable, setForceUnreadable] = useState(false)
@@ -39,12 +40,30 @@ export default function GcashQrSettings() {
     setQrWarning('')
     setForceUnreadable(false)
     try {
-      validateGcashQrFile(file)
-      const [dataUrl, qrCheck] = await Promise.all([
-        fileToDataUrl(file),
-        validateQrImageReadable(file),
-      ])
-      setPendingFile(file)
+      const mime = String(file.type || '').toLowerCase()
+      if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(mime)) {
+        throw new Error('Only PNG, JPEG, or WebP QR images are allowed.')
+      }
+      if (Number(file.size || 0) <= 0 || Number(file.size || 0) > 15 * 1024 * 1024) {
+        throw new Error('GCash QR source image must be 15 MB or smaller.')
+      }
+      setCropFile(file)
+    } catch (err) {
+      setError(err.message || 'Invalid GCash QR image.')
+    }
+  }
+
+  async function handleCroppedQrConfirm({ file: croppedFile, dataUrl }) {
+    setCropFile(null)
+    if (!croppedFile) return
+    setError('')
+    setNotice('')
+    setQrWarning('')
+    setForceUnreadable(false)
+    try {
+      validateGcashQrFile(croppedFile)
+      const qrCheck = await validateQrImageReadable(croppedFile)
+      setPendingFile(croppedFile)
       if (dataUrl) setPreviewUrl(dataUrl)
       if (!qrCheck.readable) {
         setQrWarning(qrCheck.warning || 'Could not detect a readable QR code in this image.')
@@ -228,6 +247,17 @@ export default function GcashQrSettings() {
           </div>
         </div>
       </form>
+
+      <ImageCropModal
+        open={Boolean(cropFile)}
+        file={cropFile}
+        mode="qr"
+        title="Crop & adjust GCash QR"
+        outputSize={640}
+        outputType="image/png"
+        onCancel={() => setCropFile(null)}
+        onConfirm={handleCroppedQrConfirm}
+      />
     </section>
   )
 }

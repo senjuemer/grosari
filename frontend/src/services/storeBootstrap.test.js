@@ -92,6 +92,9 @@ describe('storeBootstrap cross-device synchronization', () => {
                 selling_price: 8,
                 quantity: 20,
                 reorder_level: 5,
+                image_path: '10/501/product.jpg',
+                imageUrl: 'https://cdn.example/product-images/10/501/product.jpg?sig=mobile',
+                image_url: 'https://cdn.example/product-images/10/501/product.jpg?sig=mobile',
                 updated_at: '2026-12-14T08:00:00.000Z',
               },
             ],
@@ -183,10 +186,12 @@ describe('storeBootstrap cross-device synchronization', () => {
     expect(result.products).toBe(1)
     expect(result.transactions).toBe(1)
 
-    // Stale deleted product 999 was removed and Desktop product 501 is present with pending local deduction (20 - 2 = 18)
+    // Stale deleted product 999 was removed and Desktop product 501 is present with pending local deduction (20 - 2 = 18) and resolved image URL
     const catalog = await getStoreCatalog(ownerUser)
     expect(catalog.map((p) => p.id)).toEqual(['501'])
     expect(catalog[0].stockBase).toBe(18)
+    expect(catalog[0].image).toBe('https://cdn.example/product-images/10/501/product.jpg?sig=mobile')
+    expect(catalog[0].imageUrl).toBe('https://cdn.example/product-images/10/501/product.jpg?sig=mobile')
 
     // Sales receipts hydrated into storeTransactions
     const sales = await getStoreSales(ownerUser)

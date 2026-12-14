@@ -56,9 +56,9 @@ describe('Dashboard summary presentation', () => {
     vi.clearAllMocks()
   })
 
-  it('uses a concise set of supported metrics and shows an empty-sales state without inventing chart activity', async () => {
+  it('uses a concise set of supported metrics, defaults Date Range to Today without Asia/Manila text, and exposes all 6 dropdown options', async () => {
     mocks.loadStoreAnalyticsDataset.mockResolvedValue(dataset)
-    renderDashboard()
+    const { container } = renderDashboard()
 
     expect(await screen.findByText('Total Sales')).toBeTruthy()
     expect(screen.getByText('Transactions')).toBeTruthy()
@@ -69,6 +69,19 @@ describe('Dashboard summary presentation', () => {
     expect(screen.queryByText('Gross Profit')).toBeNull()
     expect(screen.getByText(/No completed sales in this date range/i)).toBeTruthy()
     expect(await screen.findByText(/Sales overview for/i)).toBeTruthy()
+
+    expect(container.textContent).not.toMatch(/Asia\/Manila/i)
+
+    const dropdownBtn = screen.getByRole('button', { name: 'Date range: Today' })
+    expect(dropdownBtn).toBeTruthy()
+    fireEvent.click(dropdownBtn)
+
+    const optionLabels = screen.getAllByRole('menuitemradio').map((el) => el.textContent.trim())
+    expect(optionLabels).toEqual(['Today', 'Yesterday', 'Last 7 Days', 'Last 30 Days', 'This Month', 'Custom Range'])
+
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Custom Range' }))
+    expect(screen.getByLabelText('Custom start date')).toBeTruthy()
+    expect(screen.getByLabelText('Custom end date')).toBeTruthy()
   })
 
   it('surfaces data-loading failures and retries without showing fabricated zero metrics', async () => {

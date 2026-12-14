@@ -143,6 +143,8 @@ export default function Header({
   }
 
   async function handleClearAll() {
+    setPanel(null)
+    setNotifications([])
     await clearAllNotifications(user).catch(() => {})
   }
 

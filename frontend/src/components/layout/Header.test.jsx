@@ -78,7 +78,7 @@ describe('Header notifications panel Clear action', () => {
     vi.useRealTimers()
   })
 
-  it('clears all visible notifications when clicking Clear and shows empty state', async () => {
+  it('clears all visible notifications when clicking Clear and automatically closes the popover', async () => {
     await evaluateCatalogNotifications({
       user: ownerUser,
       products: [
@@ -102,7 +102,12 @@ describe('Header notifications panel Clear action', () => {
     const clearBtn = screen.getByRole('button', { name: /Clear notifications/i })
     fireEvent.click(clearBtn)
 
-    await waitFor(() => expect(screen.getByText(/All caught up — no active store alerts/i)).toBeTruthy())
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Clear notifications/i })).toBeNull())
+    expect(screen.queryByText('Low stock alert')).toBeNull()
     expect(await getNotifications(ownerUser)).toHaveLength(0)
+
+    // Reopening shows the empty state
+    fireEvent.click(screen.getByLabelText('Notifications (0 unread)'))
+    expect(await screen.findByText(/All caught up — no active store alerts/i)).toBeTruthy()
   })
 })

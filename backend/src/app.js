@@ -220,18 +220,33 @@ export function createApp(runtimeConfig = config) {
       .status(ready ? 200 : 503)
       .json({ status: ready ? 'ready' : 'not_ready', database: app.locals.databaseStatus })
   })
-  app.get('/api/sync/status', async (_request, response) => {
+  app.get('/api/sync/status', async (request, response) => {
     response.set('Cache-Control', 'no-store')
+    const rawHostHeader = String(request.get('x-forwarded-host') || request.get('host') || '').split(',')[0].trim().toLowerCase()
+    const hostname = rawHostHeader.startsWith('[') ? rawHostHeader.slice(0, rawHostHeader.indexOf(']') + 1) : rawHostHeader.split(':')[0]
+    const isLocalRequestHost = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname)
+    const isHostedPlatform = Boolean(process.env.RENDER || process.env.RENDER_SERVICE_ID || process.env.VERCEL)
+    const dbHost = String(runtimeConfig.database?.host || '').trim().toLowerCase()
+    const hasLocalMysqlConfig = Boolean(mysqlPool || ['127.0.0.1', 'localhost'].includes(dbHost))
+    const isLocalDesktopMysqlEnv = Boolean(isLocalRequestHost && !isHostedPlatform && hasLocalMysqlConfig)
+
     if (!dualDbSync) {
       return response.json({
         backendMode: runtimeConfig.backendMode,
         autoSyncEnabled: false,
         mysqlAvailable: false,
         supabaseAvailable: false,
+        isLocalDesktopMysqlEnv,
+        mysqlMirrorEnabled: isLocalDesktopMysqlEnv,
       })
     }
     const status = await dualDbSync.getStatus()
-    return response.json({ backendMode: runtimeConfig.backendMode, ...status })
+    return response.json({
+      backendMode: runtimeConfig.backendMode,
+      isLocalDesktopMysqlEnv,
+      mysqlMirrorEnabled: isLocalDesktopMysqlEnv && Boolean(status?.mysqlAvailable || hasLocalMysqlConfig),
+      ...status,
+    })
   })
   app.post('/api/sync/now', async (request, response) => {
     response.set('Cache-Control', 'no-store')

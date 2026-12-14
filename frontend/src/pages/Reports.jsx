@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
-  Calendar,
   CheckCircle2,
   FileDown,
   Package,
@@ -15,12 +14,12 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
+import DateRangeDropdown from '../components/common/DateRangeDropdown'
 import { useAuth } from '../context/AuthContext'
 import { formatPeso } from '../utils/currency'
+import { BUSINESS_TIME_ZONE } from '../utils/businessDateTime'
 import { useStoreProfile } from '../services/storeProfile'
 import {
-  BUSINESS_TIMEZONE,
-  DATE_PRESETS,
   computeAnalyticsSnapshot,
   loadStoreAnalyticsDataset,
   resolveDateRange,
@@ -78,7 +77,7 @@ const REPORT_TABS = [
 export default function Reports() {
   const { user } = useAuth()
   const storeProfile = useStoreProfile(user)
-  const [preset, setPreset] = useState('last30')
+  const [preset, setPreset] = useState('today')
   const [customStart, setCustomStart] = useState('')
   const [customEnd, setCustomEnd] = useState('')
   const [activeTab, setActiveTab] = useState('overview')
@@ -278,9 +277,6 @@ export default function Reports() {
               <span className="rounded-full bg-sari-50 px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-sari-700">
                 {storeProfile?.storeName || dataset?.store?.name || user?.storeName || 'Store'}
               </span>
-              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
-                {BUSINESS_TIMEZONE}
-              </span>
               {localOnly ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
                   <AlertTriangle size={12} /> Local-only · not shared across devices
@@ -329,51 +325,21 @@ export default function Reports() {
 
         {/* Date Filter Bar */}
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
-          <span className="mr-1 inline-flex items-center gap-1.5 text-xs font-bold text-slate-500">
-            <Calendar size={14} /> Date range:
-          </span>
-          <div className="flex flex-wrap gap-1.5">
-            {DATE_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={preset === p.id}
-                onClick={() => setPreset(p.id)}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${preset === p.id
-                  ? 'border-sari-600 bg-sari-700 text-white'
-                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                  }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-          {preset === 'custom' && (
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="date"
-                aria-label="Custom start date"
-                value={customStart}
-                onChange={(e) => setCustomStart(e.target.value)}
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-sari-600"
-              />
-              <span className="text-xs text-slate-400">to</span>
-              <input
-                type="date"
-                aria-label="Custom end date"
-                value={customEnd}
-                onChange={(e) => setCustomEnd(e.target.value)}
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-sari-600"
-              />
-            </div>
-          )}
+          <DateRangeDropdown
+            preset={preset}
+            customStart={customStart}
+            customEnd={customEnd}
+            onPresetChange={setPreset}
+            onCustomStartChange={setCustomStart}
+            onCustomEndChange={setCustomEnd}
+          />
         </div>
       </header>
 
       {loadError && <p role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{loadError}</p>}
 
       {/* KPI Grid */}
-      {loading ? (
+      {loading && !dataset ? (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {Array.from({ length: 4 }).map((_, i) => (
             <div key={i} className="h-32 animate-pulse rounded-2xl bg-slate-200/70" />
@@ -514,7 +480,7 @@ export default function Reports() {
                     className="cursor-pointer hover:bg-slate-50/90"
                   >
                     <td className="py-3 pr-3 font-bold text-sari-700 underline-offset-2 hover:underline">{sale.receiptNumber || sale.id?.slice(0, 8)}</td>
-                    <td className="py-3 pr-3 text-slate-600">{new Date(sale.createdAt).toLocaleString('en-PH', { timeZone: BUSINESS_TIMEZONE })}</td>
+                    <td className="py-3 pr-3 text-slate-600">{new Date(sale.createdAt).toLocaleString('en-PH', { timeZone: BUSINESS_TIME_ZONE })}</td>
                     <td className="py-3 pr-3 text-slate-700">{sale.cashier?.name || 'Store Operator'}</td>
                     <td className="max-w-52 truncate py-3 pr-3 text-slate-500">
                       {(sale.items || []).map((i) => `${i.quantity}x ${i.name}`).join(', ') || '—'}
@@ -782,7 +748,7 @@ export default function Reports() {
               </button>
             </div>
             <div className="mt-3 space-y-1 text-xs text-slate-600">
-              <p>Date: <strong>{new Date(selectedSale.createdAt).toLocaleString('en-PH', { timeZone: BUSINESS_TIMEZONE })}</strong></p>
+              <p>Date: <strong>{new Date(selectedSale.createdAt).toLocaleString('en-PH', { timeZone: BUSINESS_TIME_ZONE })}</strong></p>
               <p>Staff: <strong>{selectedSale.cashier?.name || 'Store Operator'}</strong> · Payment: <strong className="uppercase">{selectedSale.paymentMethod === 'credit' ? 'Utang / Credit' : selectedSale.paymentMethod}</strong></p>
               {selectedSale.customerName && <p>Customer: <strong>{selectedSale.customerName}</strong></p>}
             </div>

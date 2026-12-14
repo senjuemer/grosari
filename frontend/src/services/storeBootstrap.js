@@ -246,11 +246,18 @@ export async function bootstrapStoreFromCloud({
         const prior = existingById.get(String(prod.id))
         const serverMilli = Math.round(Number(prod.stockBase || 0) * 1000)
         const dedMilli = pendingDeductionMilli.get(String(prod.id)) || 0
+        const resolvedImageUrl = prod.imageUrl || prod.image_url || prod.image || null
+        const priorDataUrl = prior?.imagePath === prod.imagePath && typeof prior?.image === 'string' && prior.image.startsWith('data:image/')
+          ? prior.image
+          : null
+        const resolvedImage = resolvedImageUrl || priorDataUrl || null
         const reconciled = {
           ...prod,
           baseUnit: prod.baseUnit || prod.units?.[0]?.label || 'Piece',
           priceCentavos: prod.units?.[0]?.priceCentavos ?? 0,
-          image: prior?.imagePath === prod.imagePath ? (prior?.image || null) : null,
+          image: resolvedImage,
+          imageUrl: resolvedImageUrl,
+          image_url: resolvedImageUrl,
           stockVersion: Number.isSafeInteger(prior?.stockVersion) ? prior.stockVersion : (prod.stockVersion ?? 0),
           authoritativeStockBase: prod.stockBase,
           pendingDeductionMilli: dedMilli,

@@ -4,7 +4,6 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
-  Calendar,
   CheckCircle2,
   CreditCard,
   Package,
@@ -17,12 +16,12 @@ import {
   UsersRound,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import DateRangeDropdown from '../components/common/DateRangeDropdown'
 import { useAuth } from '../context/AuthContext'
 import { formatPeso } from '../utils/currency'
 import {
   BUSINESS_TIMEZONE,
   computeAnalyticsSnapshot,
-  DATE_PRESETS,
   loadStoreAnalyticsDataset,
   resolveDateRange,
 } from '../services/analyticsData'
@@ -36,7 +35,7 @@ export default function Dashboard() {
   const storeProfile = useStoreProfile(user)
   const isOwner = user?.storeRole === 'owner'
   const hostedSyncEnabled = isHostedSyncEnabled()
-  const [preset, setPreset] = useState('last30')
+  const [preset, setPreset] = useState('today')
   const [customStart, setCustomStart] = useState('')
   const [customEnd, setCustomEnd] = useState('')
   const [dataset, setDataset] = useState(null)
@@ -169,9 +168,6 @@ export default function Dashboard() {
               <span className="rounded-full bg-sari-50 px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-sari-700">
                 {storeProfile?.storeName || dataset?.store?.name || user?.storeName || 'Store'}
               </span>
-              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
-                {BUSINESS_TIMEZONE}
-              </span>
               {!hostedSyncEnabled ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
                   <AlertTriangle size={12} /> Local-only · no cloud sync
@@ -226,46 +222,14 @@ export default function Dashboard() {
 
         {/* Date Filter Bar */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 mr-1">
-              <Calendar size={14} /> Date range:
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {DATE_PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  aria-pressed={preset === p.id}
-                  onClick={() => setPreset(p.id)}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${preset === p.id
-                    ? 'border-sari-600 bg-sari-700 text-white'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                    }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            {preset === 'custom' && (
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="date"
-                  aria-label="Custom start date"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-sari-600"
-                />
-                <span className="text-xs text-slate-400">to</span>
-                <input
-                  type="date"
-                  aria-label="Custom end date"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-sari-600"
-                />
-              </div>
-            )}
-          </div>
+          <DateRangeDropdown
+            preset={preset}
+            customStart={customStart}
+            customEnd={customEnd}
+            onPresetChange={setPreset}
+            onCustomStartChange={setCustomStart}
+            onCustomEndChange={setCustomEnd}
+          />
           <Link to="/reports" className="inline-flex items-center gap-1 text-xs font-bold text-sari-700 hover:text-sari-800">
             Detailed Reports <ArrowRight size={14} />
           </Link>
