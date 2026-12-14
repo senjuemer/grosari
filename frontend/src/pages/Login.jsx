@@ -305,7 +305,7 @@ export default function Login() {
 
           <div className="mt-4 text-center sm:mt-5">
             <Link to="/forgot-password" className="inline-flex min-h-11 items-center justify-center px-2 text-sm font-semibold text-sari-700 hover:text-sari-800">
-              Forgot password? Verify with email code
+              Forgot password?
             </Link>
           </div>
 

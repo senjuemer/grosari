@@ -117,7 +117,14 @@ export function createApp(runtimeConfig = config) {
       return compression.filter(request, response)
     },
   }))
-  app.use(['/api/stores/:storeId/gcash-qr', '/api/stores/:storeId/users/:userId/avatar'], express.json({ limit: '3mb', strict: true }))
+  app.use([
+    '/api/auth/profile/avatar',
+    '/api/stores/:storeId/gcash-qr',
+    '/api/stores/:storeId/users/:userId/avatar',
+    '/api/stores/:storeId/products',
+    '/api/stores/:storeId/products/:productId',
+    '/api/stores/:storeId/products/:productId/image',
+  ], express.json({ limit: '6mb', strict: true }))
   app.use(express.json({ limit: '10kb', strict: true }))
   app.use(cookieParser())
 

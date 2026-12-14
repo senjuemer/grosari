@@ -12,6 +12,7 @@ import {
 import {
   AVATAR_BUCKET,
   buildStorageObjectPath,
+  createSignedStorageUrl,
   dbId,
   GCASH_QR_BUCKET,
   removeFromStorageBucket,
@@ -20,6 +21,8 @@ import {
   sanitizeUserRow,
   uploadToStorageBucket,
 } from '../supabase10TableService.js'
+
+const PRODUCT_IMAGE_BUCKET = 'product-images'
 import {
   runInMysqlTransaction,
   toMysqlDate,
@@ -38,7 +41,7 @@ function mapWriteError(error) {
   const code = String(error?.code || '')
   if (code === '42501') return 403
   if (['22023', '22P02', '23514'].includes(code)) return 400
-  if (['23505', 'P0001', 'STOCK_CONFLICT', 'STOCK_VERSION_CONFLICT'].includes(code)) return 409
+  if (['23505', 'ER_DUP_ENTRY', 'P0001', 'STOCK_CONFLICT', 'STOCK_VERSION_CONFLICT'].includes(code)) return 409
   return 503
 }
 
@@ -218,11 +221,17 @@ export function createCatalogWrites({
         })
 
         if (outcome.error) {
-          return res.status(mapWriteError(outcome.error)).json({ message: 'Catalog operation could not be confirmed.' })
+          return res.status(mapWriteError(outcome.error)).json({
+            code: outcome.error.code || 'CATALOG_WRITE_FAILED',
+            message: outcome.error.message || 'Catalog operation could not be confirmed.',
+          })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
         await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'product' }).catch(() => {})
-        return res.set('Cache-Control', 'no-store').json({ data: outcome.data })
+        return res.set('Cache-Control', 'no-store').json({
+          data: outcome.data,
+          product: outcome.data,
+        })
       } catch (error) {
         return next(error)
       } finally {
@@ -305,11 +314,17 @@ export function createCatalogWrites({
         })
 
         if (outcome.error) {
-          return res.status(mapWriteError(outcome.error)).json({ message: 'Catalog operation could not be confirmed.' })
+          return res.status(mapWriteError(outcome.error)).json({
+            code: outcome.error.code || 'CATALOG_WRITE_FAILED',
+            message: outcome.error.message || 'Catalog operation could not be confirmed.',
+          })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
         await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'product' }).catch(() => {})
-        return res.set('Cache-Control', 'no-store').json({ data: outcome.data })
+        return res.set('Cache-Control', 'no-store').json({
+          data: outcome.data,
+          product: outcome.data,
+        })
       } catch (error) {
         return next(error)
       } finally {
@@ -666,6 +681,56 @@ export function createCatalogWrites({
     },
   )
 
+  // POST /stores/:storeId/products/:productId/image -> uploads to `product-images` bucket via service_role and updates `products.image_path`
+  router.post(
+    '/stores/:storeId/products/:productId/image',
+    authStack.requireSupabaseAuth,
+    authStack.requireStorePermission(store, 'catalog.write'),
+    async (req, res, next) => {
+      try {
+        const { productId } = req.params
+        if (!isSupportedEntityId(productId)) {
+          return res.status(400).json({ message: 'Invalid product ID.' })
+        }
+        const parsed = parseImageDataUrl(req.body?.imageDataUrl || req.body?.dataUrl)
+        if (!parsed) {
+          return res.status(400).json({ message: 'Valid PNG, JPEG, or WebP image data is required.' })
+        }
+        const storeId = req.storeAuthorization.storeId
+        const sid = dbId(storeId)
+        const pid = dbId(productId)
+        const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
+        const objectPath = `${storeId}/${productId}/product.${parsed.ext}`
+        await uploadToStorageBucket(client, {
+          bucket: PRODUCT_IMAGE_BUCKET,
+          path: objectPath,
+          buffer: parsed.buffer,
+          contentType: parsed.contentType,
+        })
+        const { data, error } = await client
+          .from('products')
+          .update({ image_path: objectPath, updated_at: new Date().toISOString() })
+          .eq('store_id', sid)
+          .eq('product_id', pid)
+          .select('*')
+          .single()
+        if (error || !data) {
+          return res.status(503).json({ message: 'Could not save product image reference.' })
+        }
+        readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'product' }).catch(() => {})
+        return res.set('Cache-Control', 'no-store').json({
+          data: sanitizeProductRow(data, req.storeAuthorization.role),
+          imagePath: objectPath,
+        })
+      } catch (error) {
+        return next(error)
+      } finally {
+        clearSupabaseRequestContext(req)
+      }
+    },
+  )
+
   // POST /stores/:storeId/users/:userId/avatar -> uploads to `store-avatars` and sets `users.profile_picture`
   router.post(
     '/stores/:storeId/users/:userId/avatar',
@@ -709,9 +774,16 @@ export function createCatalogWrites({
         if (imageDataUrl && previousAvatarPath && previousAvatarPath !== nextPath) {
           await removeFromStorageBucket(client, { bucket: AVATAR_BUCKET, path: previousAvatarPath })
         }
+        const avatarUrl = nextPath
+          ? await createSignedStorageUrl(client, { bucket: AVATAR_BUCKET, path: nextPath }).catch(() => null)
+          : null
         readCache?.invalidatePrefix(`store:${storeId}:`)
         await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'user' }).catch(() => {})
-        return res.set('Cache-Control', 'no-store').json({ data: sanitizeUserRow(data) })
+        return res.set('Cache-Control', 'no-store').json({
+          data: sanitizeUserRow(data),
+          avatarPath: nextPath,
+          avatarUrl,
+        })
       } catch (error) {
         return next(error)
       } finally {
@@ -752,9 +824,16 @@ export function createCatalogWrites({
           .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
           .single()
         if (error || !data) return res.status(503).json({ message: 'Could not clear profile picture.' })
+        const avatarUrl = nextPath
+          ? await createSignedStorageUrl(client, { bucket: AVATAR_BUCKET, path: nextPath }).catch(() => null)
+          : null
         readCache?.invalidatePrefix(`store:${storeId}:`)
         await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'user' }).catch(() => {})
-        return res.set('Cache-Control', 'no-store').json({ data: sanitizeUserRow(data) })
+        return res.set('Cache-Control', 'no-store').json({
+          data: sanitizeUserRow(data),
+          avatarPath: nextPath,
+          avatarUrl,
+        })
       } catch (error) {
         return next(error)
       } finally {

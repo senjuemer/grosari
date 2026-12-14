@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { db } from '../database/localDb'
+import { buildApiUrl } from './apiBaseUrl'
+import { shouldUseExpressSyncClient } from './expressSyncClient'
+import { getApiSessionToken } from './mobilePinAuth'
 import { isLocalOnlyMode, supabase } from './supabase'
 import { formatFullName } from '../utils/name'
 
@@ -155,6 +158,7 @@ export async function uploadUserAvatar({
   file,
   previousAvatarPath = null,
   client = supabase,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   if (!user?.storeId || !user?.id) throw new Error('Active store session is required.')
   const subjectId = targetUserId || user.id
@@ -163,9 +167,38 @@ export async function uploadUserAvatar({
   const dataUrl = await fileToDataUrl(file).catch(() => null)
 
   let uploadedPath = objectPath
+  let returnedAvatarUrl = dataUrl
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
   const localOnly = isLocalOnlyMode()
-  if (!localOnly && isOnline && client?.storage) {
+  const useExpress = !localOnly && isOnline && shouldUseExpressSyncClient(client, supabase)
+
+  if (useExpress) {
+    if (!dataUrl) throw new Error('Could not read the selected image file.')
+    const token = getApiSessionToken()
+    const isSelf = String(subjectId) === String(user.id)
+    const endpoint = isSelf
+      ? '/api/auth/profile/avatar'
+      : `/api/stores/${encodeURIComponent(user.storeId)}/users/${encodeURIComponent(subjectId)}/avatar`
+    const response = await fetchImpl(buildApiUrl(endpoint), {
+      method: 'POST',
+      credentials: 'omit',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        imageDataUrl: dataUrl,
+        ...(previousAvatarPath ? { previousAvatarPath } : {}),
+      }),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      throw new Error(payload?.message || payload?.error?.message || 'Could not upload profile picture.')
+    }
+    uploadedPath = payload?.avatarPath || payload?.data?.profile_picture || payload?.user?.profile_picture || objectPath
+    if (payload?.avatarUrl) returnedAvatarUrl = payload.avatarUrl
+  } else if (!localOnly && isOnline && client?.storage) {
     const { error: uploadError } = await client.storage
       .from(AVATAR_BUCKET)
       .upload(objectPath, file, { contentType: mime, upsert: true })
@@ -204,12 +237,12 @@ export async function uploadUserAvatar({
     await db.localPinAuth.update(user.mobileNumber, { avatarPath: uploadedPath, updatedAt: new Date().toISOString() })
   }
 
-  if (dataUrl) {
+  if (dataUrl || returnedAvatarUrl) {
     await cacheAvatarLocally({
       storeId: user.storeId,
       userId: subjectId,
       avatarPath: uploadedPath,
-      dataUrl,
+      dataUrl: dataUrl || returnedAvatarUrl,
     })
   }
 
@@ -219,7 +252,7 @@ export async function uploadUserAvatar({
 
   return {
     avatarPath: uploadedPath,
-    avatarUrl: dataUrl,
+    avatarUrl: dataUrl || returnedAvatarUrl,
   }
 }
 
@@ -228,6 +261,7 @@ export async function deleteUserAvatar({
   targetUserId,
   avatarPath = null,
   client = supabase,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   if (!user?.storeId || !user?.id) throw new Error('Active store session is required.')
   const subjectId = targetUserId || user.id
@@ -237,7 +271,29 @@ export async function deleteUserAvatar({
 
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
   const localOnly = isLocalOnlyMode()
-  if (!localOnly && isOnline && client) {
+  const useExpress = !localOnly && isOnline && shouldUseExpressSyncClient(client, supabase)
+
+  if (useExpress) {
+    const token = getApiSessionToken()
+    const isSelf = String(subjectId) === String(user.id)
+    const endpoint = isSelf
+      ? '/api/auth/profile/avatar'
+      : `/api/stores/${encodeURIComponent(user.storeId)}/users/${encodeURIComponent(subjectId)}/avatar`
+    const response = await fetchImpl(buildApiUrl(endpoint), {
+      method: 'DELETE',
+      credentials: 'omit',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(pathToDelete ? { avatarPath: pathToDelete } : {}),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      throw new Error(payload?.message || payload?.error?.message || 'Could not remove profile picture.')
+    }
+  } else if (!localOnly && isOnline && client) {
     if (pathToDelete && client.storage) {
       const { error: removeError } = await client.storage.from(AVATAR_BUCKET).remove([pathToDelete])
       if (removeError) {
@@ -314,7 +370,31 @@ export function useUserProfile(user, client = supabase) {
     }
 
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
-    if (!isLocalOnlyMode() && isOnline && client?.from) {
+    if (!isLocalOnlyMode() && isOnline && shouldUseExpressSyncClient(client, supabase)) {
+      try {
+        const response = await fetch(buildApiUrl('/api/auth/profile'), {
+          method: 'GET',
+          credentials: 'omit',
+          headers: { Accept: 'application/json', Authorization: `Bearer ${getApiSessionToken()}` },
+        })
+        if (response.ok) {
+          const payload = await response.json().catch(() => ({}))
+          const u = payload?.user
+          if (u) {
+            const full = formatFullName({ firstName: u.first_name, lastName: u.last_name })
+            if (full) nextDisplayName = full
+            if (u.username) nextUsername = String(u.username).toLowerCase()
+            nextAvatarPath = u.profile_picture ?? payload.avatarPath ?? null
+            if (payload.avatarUrl) nextAvatarUrl = payload.avatarUrl
+          }
+        }
+      } catch {
+        /* retain cached profile */
+      }
+      if (!nextAvatarPath) {
+        nextAvatarUrl = null
+      }
+    } else if (!isLocalOnlyMode() && isOnline && client?.from) {
       try {
         const { data, error } = await client
           .from('users')
@@ -334,16 +414,18 @@ export function useUserProfile(user, client = supabase) {
       } catch {
         /* retain cached / mocked profile */
       }
-    }
 
-    if (nextAvatarPath) {
-      nextAvatarUrl = await resolveUserAvatarUrl({
-        storeId: user.storeId,
-        userId: user.id,
-        avatarPath: nextAvatarPath,
-        client,
-      }).catch(() => nextAvatarUrl)
-    } else {
+      if (nextAvatarPath) {
+        nextAvatarUrl = await resolveUserAvatarUrl({
+          storeId: user.storeId,
+          userId: user.id,
+          avatarPath: nextAvatarPath,
+          client,
+        }).catch(() => nextAvatarUrl)
+      } else {
+        nextAvatarUrl = null
+      }
+    } else if (!nextAvatarPath) {
       nextAvatarUrl = null
     }
 

@@ -1,3 +1,4 @@
+import { createExpressSyncClient, shouldUseExpressSyncClient } from './expressSyncClient'
 import { supabase } from './supabase'
 import { isEntityId } from '../database/deviceIdentity'
 import { calculateDiscount } from '../utils/currency'
@@ -44,6 +45,9 @@ export async function completeSupabaseSale({
     throw new Error('Choose a supported payment method.')
   }
 
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const sid = toDbId(user.storeId)
   const uid = user.id != null ? toDbId(user.id) : null
   const nowIso = new Date().toISOString()
@@ -58,6 +62,36 @@ export async function completeSupabaseSale({
   const tendered = roundMoney((payment.method === 'cash' ? payment.amountReceivedCentavos : totalCentavos) / 100)
   const changeAmount = payment.method === 'cash' ? roundMoney(Math.max(0, tendered - totalAmount)) : 0
 
+  if (activeClient.isExpressSyncClient) {
+    const rpcPayload = {
+      paymentMethod: payment.method,
+      discountType: cart.discount?.type === 'percent' ? 'percent' : 'fixed',
+      discountAmount,
+      amountTendered: tendered,
+      gcashReference: payment.method === 'gcash' ? (payment.reference?.trim() || null) : null,
+      receiptNumber,
+      items: cart.items.map((item) => ({
+        product_id: toDbId(item.productId ?? item.unitId),
+        name: item.name,
+        unit_label: item.unitLabel || 'Piece',
+        quantity: item.quantity,
+        conversion_factor: Number(item.conversionFactor || 1),
+        unit_price: roundMoney(Number(item.unitPriceCentavos || 0) / 100),
+        base_unit_cost: item.baseCostCentavos != null ? roundMoney(item.baseCostCentavos / 100) : null,
+      })),
+    }
+    const { data, error } = await activeClient.rpc('complete_sale', {
+      target_store: sid,
+      device: deviceId,
+      operation: operationId,
+      payload: rpcPayload,
+    })
+    if (error || !data?.sale_id) {
+      throw new Error(`Supabase checkout failed: ${error?.message || 'Checkout could not be confirmed'}`)
+    }
+    return data
+  }
+
   let firstSale = null
   let firstPosId = null
 
@@ -67,7 +101,7 @@ export async function completeSupabaseSale({
       throw new Error('Checkout contains an invalid item quantity or product ID.')
     }
 
-    let posQuery = client
+    let posQuery = activeClient
       .from('pos')
       .select('pos_id')
       .eq('store_id', sid)
@@ -77,7 +111,7 @@ export async function completeSupabaseSale({
     const existingPos = await posQuery.limit(1).maybeSingle()
     let posId = existingPos?.data?.pos_id ?? null
     if (posId == null) {
-      const insertedPos = await client
+      const insertedPos = await activeClient
         .from('pos')
         .insert({ store_id: sid, user_id: uid, product_id: pid })
         .select('pos_id')
@@ -94,7 +128,7 @@ export async function completeSupabaseSale({
     const unitPrice = roundMoney(Number(item.unitPriceCentavos || 0) / 100)
     const lineTotal = roundMoney(item.quantity * unitPrice)
 
-    const saleRes = await client
+    const saleRes = await activeClient
       .from('sales')
       .insert({
         pos_id: posId,
@@ -126,7 +160,7 @@ export async function completeSupabaseSale({
     }
     if (!firstSale) firstSale = saleRes.data
 
-    const invRes = await client
+    const invRes = await activeClient
       .from('inventory')
       .select('inventory_id,quantity')
       .eq('store_id', sid)
@@ -135,7 +169,7 @@ export async function completeSupabaseSale({
 
     if (invRes.data) {
       const nextQty = roundQty(Math.max(0, Number(invRes.data.quantity || 0) - baseQty))
-      await client
+      await activeClient
         .from('inventory')
         .update({ quantity: nextQty, updated_at: nowIso })
         .eq('inventory_id', invRes.data.inventory_id)
@@ -143,7 +177,7 @@ export async function completeSupabaseSale({
     }
   }
 
-  await client.from('sync').insert({
+  await activeClient.from('sync').insert({
     store_id: sid,
     pos_id: firstPosId,
     entity_type: 'sale',

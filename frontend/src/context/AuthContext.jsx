@@ -13,13 +13,16 @@ import { toBigIntId } from '../database/deviceIdentity'
 import { fromDbPhMobile } from '../utils/phMobile'
 import { formatFullName, normalizeNamePart } from '../utils/name'
 import {
+  changePasswordWithCurrent as changePasswordWithCurrentService,
   clearApiSessionToken,
   fetchForgotPasswordQuestion as fetchForgotPasswordQuestionService,
   getApiSessionToken,
   loginWithUsernamePassword as loginWithUsernamePasswordService,
   resetPasswordWithSecurityAnswer as resetPasswordWithSecurityAnswerService,
   signUpWithUsernamePassword as signUpWithUsernamePasswordService,
+  updateLocalOwnerProfile as updateLocalOwnerProfileService,
   updateSecurityQuestion as updateSecurityQuestionService,
+  verifyCurrentPassword as verifyCurrentPasswordService,
   verifyForgotPasswordAnswer as verifyForgotPasswordAnswerService,
 } from '../services/mobilePinAuth'
 
@@ -262,6 +265,22 @@ export function AuthProvider({ children }) {
     return outcome
   }, [user])
 
+  const verifyCurrentPassword = useCallback(async (payload = {}) => {
+    return verifyCurrentPasswordService({ ...payload, user })
+  }, [user])
+
+  const changePasswordWithCurrent = useCallback(async (payload = {}) => {
+    return changePasswordWithCurrentService({ ...payload, user })
+  }, [user])
+
+  const updateMyProfile = useCallback(async (payload = {}) => {
+    const saved = await updateLocalOwnerProfileService({ ...payload, user })
+    const updatedUser = { ...user, ...saved }
+    writeOfflineSession(updatedUser)
+    setUser(updatedUser)
+    return updatedUser
+  }, [user])
+
   const updateOfflineUserProfile = useCallback((updates = {}) => {
     if (!user?.offlineAuthenticated && !user?.apiAuthenticated) {
       throw new Error('An active local account session is required.')
@@ -322,7 +341,10 @@ export function AuthProvider({ children }) {
       verifyForgotPasswordAnswer,
       resetPasswordWithSecurityAnswer,
       resetPassword: resetPasswordWithSecurityAnswer,
+      verifyCurrentPassword,
+      changePasswordWithCurrent,
       updateSecurityQuestion,
+      updateMyProfile,
       updateOfflineUserProfile,
       logout,
       getAccessToken,
@@ -338,7 +360,10 @@ export function AuthProvider({ children }) {
       fetchForgotPasswordQuestion,
       verifyForgotPasswordAnswer,
       resetPasswordWithSecurityAnswer,
+      verifyCurrentPassword,
+      changePasswordWithCurrent,
       updateSecurityQuestion,
+      updateMyProfile,
       updateOfflineUserProfile,
       logout,
       getAccessToken,

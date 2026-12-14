@@ -51,11 +51,11 @@ return <Suspense fallback={<RouteFallback />}><Routes>
       <Route path="/customers" element={<LocalLedger type="customer"/>}/>
       <Route path="/utang" element={<LocalLedger type="utang"/>}/>
       <Route path="/gcash" element={<LocalLedger type="gcash"/>}/>
+      <Route path="/settings" element={<SettingsPage/>}/>
       <Route element={<AdminRoute/>}>
         <Route path="/expenses" element={<LocalLedger type="expense"/>}/>
         <Route path="/inventory" element={<Inventory/>}/>
         <Route path="/reports" element={<Reports/>}/>
-        <Route path="/settings" element={<SettingsPage/>}/>
       </Route>
     </Route>
   </Route>

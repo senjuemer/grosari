@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../database/localDb'
+import { clearApiSessionToken, setApiSessionToken } from './mobilePinAuth'
+import { supabase } from './supabase'
 import {
   AVATAR_MAX_BYTES,
   buildAvatarObjectPath,
@@ -36,6 +38,8 @@ describe('avatarStorage MIME/size validation, replace, delete & offline cache', 
   })
 
   afterEach(async () => {
+    clearApiSessionToken()
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
     await db.delete()
   })
@@ -89,5 +93,50 @@ describe('avatarStorage MIME/size validation, replace, delete & offline cache', 
     expect(storageBucket.remove).not.toHaveBeenCalled()
     expect(client.rpc).not.toHaveBeenCalled()
     expect(await getCachedAvatarLocally(user.storeId, user.id)).toBeNull()
+  })
+
+  it('routes self-avatar upload & delete through Express /api/auth/profile/avatar (never browser Storage anon RLS)', async () => {
+    vi.stubEnv('VITE_LOCAL_ONLY', 'false')
+    vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.test')
+    setApiSessionToken('cashier.jwt.token')
+
+    const storageSpy = vi.spyOn(supabase.storage, 'from')
+    const calls = []
+    const fetchMock = vi.fn(async (url, init) => {
+      calls.push({ url, method: init?.method, auth: init?.headers?.Authorization })
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          avatarPath: '10/avatars/22/avatar-1.png',
+          avatarUrl: 'https://cdn.example/signed-avatar.png',
+          user: { user_id: 22, profile_picture: '10/avatars/22/avatar-1.png' },
+        }),
+      }
+    })
+
+    const file = new File(['png-bytes'], 'cashier.png', { type: 'image/png' })
+    const uploaded = await uploadUserAvatar({
+      user: { id: '22', storeId: '10', storeRole: 'cashier', role: 'cashier' },
+      file,
+      fetchImpl: fetchMock,
+    })
+
+    expect(storageSpy).not.toHaveBeenCalled()
+    expect(calls[0]).toEqual({
+      url: 'https://api.example.test/api/auth/profile/avatar',
+      method: 'POST',
+      auth: 'Bearer cashier.jwt.token',
+    })
+    expect(uploaded.avatarPath).toBe('10/avatars/22/avatar-1.png')
+
+    await deleteUserAvatar({
+      user: { id: '22', storeId: '10', storeRole: 'cashier', role: 'cashier' },
+      avatarPath: uploaded.avatarPath,
+      fetchImpl: fetchMock,
+    })
+    expect(calls[1].url).toBe('https://api.example.test/api/auth/profile/avatar')
+    expect(calls[1].method).toBe('DELETE')
   })
 })

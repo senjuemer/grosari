@@ -489,9 +489,10 @@ export async function updateLocalOwnerProfile({
   lastName,
   displayName,
   username,
+  fetchImpl = globalThis.fetch,
 } = {}) {
-  if (!user?.offlineAuthenticated && !user?.apiAuthenticated) {
-    throw new Error('An active store owner session is required.')
+  if (!user?.offlineAuthenticated && !user?.apiAuthenticated && !getApiSessionToken()) {
+    throw new Error('An active account session is required.')
   }
   const hasNameParts = firstName !== undefined || lastName !== undefined
   const cleanFirstName = normalizeNamePart(firstName)
@@ -500,12 +501,38 @@ export async function updateLocalOwnerProfile({
     ? buildFullName(cleanFirstName, cleanLastName)
     : normalizeNamePart(displayName)
   if (!cleanName || cleanName.length > 120 || (hasNameParts && (!cleanFirstName || !cleanLastName))) {
-    throw new Error('Owner first and last names are required.')
+    throw new Error('First and last names are required.')
   }
 
   const nextUsername = username !== undefined ? normalizeUsername(username) : normalizeUsername(user.username)
   if (username !== undefined && !nextUsername) {
     throw new Error('Username must be 3 to 12 English letters and numbers only.')
+  }
+
+  let serverUser = null
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  if (!isLocalOnlyMode() && isOnline && getApiSessionToken()) {
+    const first = cleanFirstName || cleanName.split(/\s+/)[0] || cleanName
+    const last = cleanLastName || cleanName.split(/\s+/).slice(1).join(' ') || cleanName
+    const response = await fetchImpl(buildApiUrl('/api/auth/profile'), {
+      method: 'PATCH',
+      credentials: 'omit',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getApiSessionToken()}`,
+      },
+      body: JSON.stringify({
+        firstName: first,
+        lastName: last,
+        ...(username !== undefined ? { username: nextUsername } : {}),
+      }),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok || !payload?.ok) {
+      throw new Error(payload?.message || payload?.error?.message || 'Could not save your profile.')
+    }
+    serverUser = payload.user || null
   }
 
   const currentKey = normalizeUsername(user.username)
@@ -514,7 +541,7 @@ export async function updateLocalOwnerProfile({
   if (current) {
     const updated = {
       ...current,
-      username: nextUsername || current.username,
+      username: serverUser?.username || nextUsername || current.username,
       displayName: cleanName,
       firstName: hasNameParts ? cleanFirstName : current.firstName,
       lastName: hasNameParts ? cleanLastName : current.lastName,
@@ -522,8 +549,8 @@ export async function updateLocalOwnerProfile({
     }
 
     await db.transaction('rw', db.localUserAuth, db.storeProfiles, async () => {
-      if (nextUsername && nextUsername !== current.username) {
-        const duplicate = await db.localUserAuth.get(nextUsername)
+      if (updated.username && updated.username !== current.username) {
+        const duplicate = await db.localUserAuth.get(updated.username)
         if (duplicate && duplicate.userId !== user.id) {
           throw new Error('An account with this username already exists on this device.')
         }
@@ -532,29 +559,34 @@ export async function updateLocalOwnerProfile({
       } else {
         await db.localUserAuth.put(updated)
       }
-      const storeProfile = await db.storeProfiles.get(user.storeId)
-      if (storeProfile) {
-        await db.storeProfiles.put({
-          ...storeProfile,
-          ownerName: cleanName,
-          updatedAt: new Date().toISOString(),
-        })
+      if (user.storeRole === 'owner' && user.storeId) {
+        const storeProfile = await db.storeProfiles.get(user.storeId)
+        if (storeProfile) {
+          await db.storeProfiles.put({
+            ...storeProfile,
+            ownerName: cleanName,
+            updatedAt: new Date().toISOString(),
+          })
+        }
       }
     })
   }
 
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('grosari:store-profile-updated', { detail: { storeId: user.storeId } }))
+    window.dispatchEvent(new CustomEvent('grosari:profile-updated', { detail: { userId: user.id } }))
+    if (user.storeRole === 'owner') {
+      window.dispatchEvent(new CustomEvent('grosari:store-profile-updated', { detail: { storeId: user.storeId } }))
+    }
   }
 
   return {
     id: user.id,
-    username: nextUsername || user.username || '',
+    username: serverUser?.username || nextUsername || user.username || '',
     displayName: cleanName,
-    firstName: hasNameParts ? cleanFirstName : (user.firstName || ''),
-    lastName: hasNameParts ? cleanLastName : (user.lastName || ''),
-    avatarPath: user.avatarPath || null,
-    ...(user.securityQuestion ? { securityQuestion: user.securityQuestion } : {}),
+    firstName: serverUser?.first_name || (hasNameParts ? cleanFirstName : (user.firstName || '')),
+    lastName: serverUser?.last_name || (hasNameParts ? cleanLastName : (user.lastName || '')),
+    avatarPath: serverUser?.profile_picture ?? user.avatarPath ?? null,
+    ...(serverUser?.security_question || user.securityQuestion ? { securityQuestion: serverUser?.security_question || user.securityQuestion } : {}),
     storeId: user.storeId,
     storeName: user.storeName,
     storeRole: user.storeRole,
@@ -563,6 +595,8 @@ export async function updateLocalOwnerProfile({
     ...(user.apiAuthenticated ? { apiAuthenticated: true } : {}),
   }
 }
+
+export const updateMyProfile = updateLocalOwnerProfile
 
 export async function getLoginLockoutStatus({ username, deviceId = getAuthDeviceId(), now = Date.now() }) {
   const normalized = normalizeUsername(username)
@@ -1240,4 +1274,111 @@ export async function updateSecurityQuestion({
     updatedAt: new Date().toISOString(),
   })
   return { ok: true, securityQuestion: cleanQuestion }
+}
+
+export async function verifyCurrentPassword({
+  user,
+  currentPassword,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const secret = String(currentPassword ?? '')
+  if (!secret) throw new Error('Enter your current password.')
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+
+  if (!isLocalOnlyMode() && isOnline && getApiSessionToken()) {
+    const response = await fetchImpl(buildApiUrl('/api/auth/verify-password'), {
+      method: 'POST',
+      credentials: 'omit',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getApiSessionToken()}`,
+      },
+      body: JSON.stringify({ currentPassword: secret }),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok || !payload?.verified) {
+      throw new Error(payload?.message || 'Current password is incorrect.')
+    }
+    return { verified: true }
+  }
+
+  const cleanUsername = normalizeUsername(user?.username)
+  if (!cleanUsername) throw new Error('An active account username is required.')
+  const existing = await db.localUserAuth.get(cleanUsername).catch(() => null)
+  if (!existing) throw new Error('Account not found on this device.')
+  const validCurrent = await verifyPasswordVerifier(secret, existing)
+  if (!validCurrent) throw new Error('Current password is incorrect.')
+  return { verified: true }
+}
+
+export async function changePasswordWithCurrent({
+  user,
+  currentPassword,
+  newPassword,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const current = String(currentPassword ?? '')
+  const next = String(newPassword ?? '')
+  if (!current) throw new Error('Enter your current password first.')
+  if (!isValidPassword(next)) {
+    throw new Error('New password must be at least 6 characters and combine letters and numbers.')
+  }
+
+  const cleanUsername = normalizeUsername(user?.username)
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+
+  if (!isLocalOnlyMode() && getApiSessionToken()) {
+    if (!isOnline) {
+      throw new Error('Connect to the internet to update your account password.')
+    }
+    const response = await fetchImpl(buildApiUrl('/api/auth/password'), {
+      method: 'PATCH',
+      credentials: 'omit',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getApiSessionToken()}`,
+      },
+      body: JSON.stringify({ currentPassword: current, newPassword: next }),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok || !payload?.ok) {
+      throw new Error(payload?.message || 'Could not update password.')
+    }
+    if (cleanUsername) {
+      const cached = await db.localUserAuth.get(cleanUsername).catch(() => null)
+      if (cached) {
+        const verifier = await derivePasswordVerifier(next)
+        await db.localUserAuth.update(cleanUsername, {
+          passwordHash: verifier.encoded,
+          saltHex: verifier.saltHex,
+          hashHex: verifier.hashHex,
+          iterations: verifier.iterations,
+          failedAttempts: 0,
+          lockedUntil: 0,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {})
+      }
+    }
+    return { ok: true, message: payload?.message || 'Password updated successfully.' }
+  }
+
+  if (!cleanUsername) throw new Error('An active account username is required.')
+  const existing = await db.localUserAuth.get(cleanUsername).catch(() => null)
+  if (!existing) throw new Error('Account not found on this device.')
+  const validCurrent = await verifyPasswordVerifier(current, existing)
+  if (!validCurrent) throw new Error('Current password is incorrect.')
+
+  const verifier = await derivePasswordVerifier(next)
+  await db.localUserAuth.update(cleanUsername, {
+    passwordHash: verifier.encoded,
+    saltHex: verifier.saltHex,
+    hashHex: verifier.hashHex,
+    iterations: verifier.iterations,
+    failedAttempts: 0,
+    lockedUntil: 0,
+    updatedAt: new Date().toISOString(),
+  })
+  return { ok: true, message: 'Password updated successfully.' }
 }

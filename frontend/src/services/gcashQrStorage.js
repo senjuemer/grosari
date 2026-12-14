@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import jsQR from 'jsqr'
 import { db } from '../database/localDb'
+import { buildApiUrl } from './apiBaseUrl'
+import { shouldUseExpressSyncClient } from './expressSyncClient'
+import { getApiSessionToken } from './mobilePinAuth'
 import { isLocalOnlyMode, supabase } from './supabase'
 import { fileToDataUrl, validateAvatarFile } from './avatarStorage'
 
@@ -194,7 +197,7 @@ export async function purgeCachedStoreGcashQr(storeId) {
   }
 }
 
-export async function fetchStoreGcashQr({ user, client = supabase } = {}) {
+export async function fetchStoreGcashQr({ user, client = supabase, fetchImpl = globalThis.fetch } = {}) {
   if (!user?.storeId) return null
   const cached = await getCachedStoreGcashQr(user.storeId)
 
@@ -209,7 +212,40 @@ export async function fetchStoreGcashQr({ user, client = supabase } = {}) {
   }
 
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
-  if (!isOnline || !client?.from) {
+  if (!isOnline) {
+    return cached
+      ? {
+        accountName: cached.accountName || '',
+        qrPath: cached.qrPath || null,
+        qrUrl: cached.dataUrl || null,
+      }
+      : null
+  }
+
+  if (shouldUseExpressSyncClient(client, supabase)) {
+    try {
+      const response = await fetchImpl(buildApiUrl(`/api/stores/${encodeURIComponent(user.storeId)}/gcash-qr`), {
+        method: 'GET',
+        credentials: 'omit',
+        headers: { Accept: 'application/json', Authorization: `Bearer ${getApiSessionToken()}` },
+      })
+      if (response.ok) {
+        const data = await response.json().catch(() => ({}))
+        const accountName = data.accountName || ''
+        const qrPath = data.qrPath || null
+        const qrUrl = data.qrUrl || (cached?.qrPath === qrPath ? cached?.dataUrl || null : null)
+        await cacheStoreGcashQrLocally({ storeId: user.storeId, accountName, qrPath, qrDataUrl: qrUrl })
+        return { accountName, qrPath, qrUrl }
+      }
+    } catch {
+      /* fallback cleanly */
+    }
+    return cached
+      ? { accountName: cached.accountName || '', qrPath: cached.qrPath || null, qrUrl: cached.dataUrl || null }
+      : null
+  }
+
+  if (!client?.from) {
     return cached
       ? {
         accountName: cached.accountName || '',
@@ -277,6 +313,7 @@ export async function saveStoreGcashQr({
   previousQrPath = null,
   allowUnverifiedQr = false,
   client = supabase,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   if (!user?.storeId || user.storeRole !== 'owner') {
     throw new Error('Only a Store Owner can update store GCash QR settings.')
@@ -291,6 +328,9 @@ export async function saveStoreGcashQr({
   let nextDataUrl = cached?.dataUrl || null
   let qrValidation = null
 
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  const useExpress = !isLocalOnlyMode() && isOnline && shouldUseExpressSyncClient(client, supabase)
+
   if (file) {
     const mime = validateGcashQrFile(file)
     qrValidation = await validateQrImageReadable(file)
@@ -303,8 +343,10 @@ export async function saveStoreGcashQr({
     const objectPath = buildGcashQrObjectPath(user.storeId, mime)
     nextDataUrl = await fileToDataUrl(file).catch(() => null)
 
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
-    if (!isLocalOnlyMode() && isOnline && client?.storage) {
+    if (useExpress) {
+      // Handled atomically via backend Express route below
+      nextQrPath = objectPath
+    } else if (!isLocalOnlyMode() && isOnline && client?.storage) {
       const { error: uploadError } = await client.storage
         .from(GCASH_QR_BUCKET)
         .upload(objectPath, file, { contentType: mime, upsert: true })
@@ -317,8 +359,30 @@ export async function saveStoreGcashQr({
     }
   }
 
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
-  if (!isLocalOnlyMode() && isOnline && typeof client?.from === 'function') {
+  if (useExpress) {
+    const response = await fetchImpl(buildApiUrl(`/api/stores/${encodeURIComponent(user.storeId)}/gcash-qr`), {
+      method: 'POST',
+      credentials: 'omit',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getApiSessionToken()}`,
+      },
+      body: JSON.stringify({
+        accountName: cleanAccountName,
+        ...(file && nextDataUrl ? { imageDataUrl: nextDataUrl } : {}),
+        ...(previousQrPath ? { previousQrPath } : {}),
+      }),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      throw new Error(payload?.message || 'Could not save GCash QR settings.')
+    }
+    const savedStore = payload?.data || payload
+    if (savedStore?.gcash_qr_path !== undefined) {
+      nextQrPath = savedStore.gcash_qr_path
+    }
+  } else if (!isLocalOnlyMode() && isOnline && typeof client?.from === 'function') {
     const { error: dbError } = await client
       .from('store')
       .update({
@@ -361,6 +425,7 @@ export async function deleteStoreGcashQr({
   user,
   qrPath = null,
   client = supabase,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   if (!user?.storeId || user.storeRole !== 'owner') {
     throw new Error('Only a Store Owner can delete store GCash QR settings.')
@@ -369,7 +434,22 @@ export async function deleteStoreGcashQr({
   const pathToDelete = qrPath || cached?.qrPath || null
 
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
-  if (!isLocalOnlyMode() && isOnline && client) {
+  if (!isLocalOnlyMode() && isOnline && shouldUseExpressSyncClient(client, supabase)) {
+    const response = await fetchImpl(buildApiUrl(`/api/stores/${encodeURIComponent(user.storeId)}/gcash-qr`), {
+      method: 'DELETE',
+      credentials: 'omit',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getApiSessionToken()}`,
+      },
+      body: JSON.stringify(pathToDelete ? { qrPath: pathToDelete } : {}),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      throw new Error(payload?.message || 'Could not delete store GCash QR settings.')
+    }
+  } else if (!isLocalOnlyMode() && isOnline && client) {
     if (pathToDelete && client.storage) {
       const { error: removeError } = await client.storage.from(GCASH_QR_BUCKET).remove([pathToDelete])
       if (removeError) {

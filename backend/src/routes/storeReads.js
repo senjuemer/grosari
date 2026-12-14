@@ -5,7 +5,9 @@ import { clearSupabaseRequestContext, getSupabaseRequestContext } from '../supab
 import { isSupportedEntityId } from '../supabaseClient.js'
 import { createTtlCache } from '../utils/ttlCache.js'
 import {
+  createSignedStorageUrl,
   dbId,
+  GCASH_QR_BUCKET,
   resolveManilaDateBounds,
   sanitizeEloadRow,
   sanitizeGcashRow,
@@ -91,6 +93,35 @@ export function createStoreReads({
       const payload = { store: sanitizeStoreRow(data) }
       readCache?.set(cacheKey, payload)
       return res.json(payload)
+    } catch (error) {
+      return next(error)
+    } finally {
+      clearSupabaseRequestContext(req)
+    }
+  })
+
+  router.get('/stores/:storeId/gcash-qr', authStack.requireSupabaseAuth, authStack.requireStorePermission(store, 'catalog.read'), async (req, res, next) => {
+    try {
+      const { storeId } = req.storeAuthorization
+      const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
+      const { data, error } = await client
+        .from('store')
+        .select('gcash_account_name,gcash_qr_path')
+        .eq('store_id', dbId(storeId))
+        .maybeSingle()
+
+      if (error || !data) {
+        return res.status(error ? 503 : 404).json({ message: 'GCash QR settings unavailable.' })
+      }
+      const qrPath = data.gcash_qr_path || null
+      const qrUrl = qrPath
+        ? await createSignedStorageUrl(client, { bucket: GCASH_QR_BUCKET, path: qrPath }).catch(() => null)
+        : null
+      return res.json({
+        accountName: data.gcash_account_name || '',
+        qrPath,
+        qrUrl,
+      })
     } catch (error) {
       return next(error)
     } finally {

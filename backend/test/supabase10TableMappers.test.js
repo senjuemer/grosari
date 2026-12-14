@@ -16,6 +16,7 @@ import {
 import { createCatalogWrites } from '../src/routes/catalogWrites.js'
 import { createStoreReads } from '../src/routes/storeReads.js'
 import { createOtpAuthRouter } from '../src/routes/otpAuthRouter.js'
+import { createSyncRouter } from '../src/routes/syncRouter.js'
 
 test('converts +639XXXXXXXXX to 12-digit BIGINT 639XXXXXXXXX and back', () => {
   assert.equal(toDbPhMobile('+639171234567'), 639171234567)
@@ -393,6 +394,97 @@ test('catalogWrites staff endpoints create and update cashiers with username + s
     })
     assert.equal(patchRes.status, 200)
     assert.equal(verifyPasswordScrypt('NewCash2', users[0].password_hash), true)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('syncRouter manages MySQL mirror sync clients without Supabase RPC and catalogWrites uploads product images via service_role', async () => {
+  const syncInserts = []
+  const updatedProducts = []
+  const uploadedObjects = []
+  const dbClient = {
+    storage: {
+      from(bucket) {
+        return {
+          upload: async (path, _buf, opts) => {
+            uploadedObjects.push({ bucket, path, contentType: opts.contentType })
+            return { error: null }
+          },
+        }
+      },
+    },
+    from(table) {
+      let op = 'select'
+      let payload = null
+      const b = {
+        select() { return b },
+        insert(row) { op = 'insert'; payload = row; return b },
+        update(row) { op = 'update'; payload = row; return b },
+        eq() { return b },
+        single() {
+          if (op === 'update' && table === 'products') {
+            updatedProducts.push(payload)
+            return Promise.resolve({ data: { product_id: 501, store_id: 10, name: 'Coffee', image_path: payload.image_path }, error: null })
+          }
+          return Promise.resolve({ data: null, error: null })
+        },
+        then(res, rej) {
+          if (op === 'insert' && table === 'sync') {
+            syncInserts.push(payload)
+          }
+          return Promise.resolve({ data: null, error: null }).then(res, rej)
+        },
+      }
+      return b
+    },
+  }
+  const authStack = {
+    requireSupabaseAuth(req, _res, next) { req.supabaseAuth = { userId: '1', role: 'owner' }; next() },
+    requireStoreMembership() { return (_req, _res, next) => next() },
+    requireStorePermission() {
+      return (req, _res, next) => { req.storeAuthorization = { storeId: '10', role: 'owner' }; next() }
+    },
+  }
+  const app = express()
+  app.use(express.json({ limit: '6mb' }))
+  app.use('/api', createCatalogWrites({ authStack, clientFactory: () => dbClient }))
+  app.use('/api', createSyncRouter({ authStack, clientFactory: () => dbClient }))
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  try {
+    const imgRes = await fetch(`${baseUrl}/api/stores/10/products/501/image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageDataUrl: `data:image/jpeg;base64,${Buffer.from('jpg').toString('base64')}` }),
+    })
+    assert.equal(imgRes.status, 200)
+    const imgJson = await imgRes.json()
+    assert.equal(imgJson.imagePath, '10/501/product.jpg')
+    assert.equal(uploadedObjects[0].bucket, 'product-images')
+
+    const issueRes = await fetch(`${baseUrl}/api/stores/10/sync/clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'Desktop MySQL Bridge', ttlDays: 90 }),
+    })
+    assert.equal(issueRes.status, 201)
+    const issued = await issueRes.json()
+    assert.match(issued.token, /^grosari_sync_/)
+    assert.equal(issued.client.label, 'Desktop MySQL Bridge')
+    assert.ok(issued.config.viteApiBaseUrl)
+    assert.equal(syncInserts.some((s) => s.entity_type === 'sync_client'), true)
+
+    const listRes = await fetch(`${baseUrl}/api/stores/10/sync/clients`)
+    assert.equal(listRes.status, 200)
+    const listBody = await listRes.json()
+    assert.equal(listBody.clients.length, 1)
+
+    const delRes = await fetch(`${baseUrl}/api/stores/10/sync/clients/${issued.id}`, { method: 'DELETE' })
+    assert.equal(delRes.status, 200)
+    const delBody = await delRes.json()
+    assert.equal(delBody.revoked, true)
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }

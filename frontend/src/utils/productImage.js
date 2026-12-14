@@ -1,3 +1,8 @@
+import { buildApiUrl } from '../services/apiBaseUrl'
+import { shouldUseExpressSyncClient } from '../services/expressSyncClient'
+import { getApiSessionToken } from '../services/mobilePinAuth'
+import { supabase } from '../services/supabase'
+
 const MAX_SOURCE_BYTES = 12 * 1024 * 1024
 const MAX_IMAGE_DIMENSION = 1200
 const MAX_OUTPUT_BYTES = 700 * 1024
@@ -70,8 +75,35 @@ export function dataUrlToBlob(dataUrl) {
   }
 }
 
-export async function uploadProductImageToStorage({ client, storeId, productId, dataUrl }) {
-  if (!client?.storage || !storeId || !productId || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+export async function uploadProductImageToStorage({ client = supabase, storeId, productId, dataUrl, fetchImpl = globalThis.fetch }) {
+  if (!storeId || !productId || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+    return null
+  }
+  if (shouldUseExpressSyncClient(client, supabase)) {
+    try {
+      const response = await fetchImpl(
+        buildApiUrl(`/api/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productId)}/image`),
+        {
+          method: 'POST',
+          credentials: 'omit',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${getApiSessionToken()}`,
+          },
+          body: JSON.stringify({ imageDataUrl: dataUrl }),
+        },
+      )
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) return null
+      const imagePath = payload?.imagePath || payload?.data?.image_path || null
+      if (imagePath) signedUrlCache.delete(imagePath)
+      return imagePath
+    } catch {
+      return null
+    }
+  }
+  if (!client?.storage) {
     return null
   }
   const blob = dataUrlToBlob(dataUrl)

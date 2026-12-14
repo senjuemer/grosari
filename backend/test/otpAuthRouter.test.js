@@ -401,4 +401,123 @@ describe('username, password & security question auth routes', () => {
       await once(server, 'close')
     }
   })
+
+  test('supports authenticated profile read/edit, avatar upload via service_role storage, and 2-step Privacy & Security password change for owners and cashiers', async () => {
+    const dbClient = createFakeAuthDb()
+    const storageOps = []
+    dbClient.storage = {
+      from(bucket) {
+        return {
+          upload: async (path, _buf, opts) => {
+            storageOps.push({ op: 'upload', bucket, path, contentType: opts.contentType })
+            return { error: null }
+          },
+          remove: async (paths) => {
+            storageOps.push({ op: 'remove', bucket, paths })
+            return { error: null }
+          },
+          createSignedUrl: async (path) => ({
+            data: { signedUrl: `https://signed.example/${bucket}/${path}` },
+            error: null,
+          }),
+        }
+      },
+    }
+
+    const app = express()
+    app.use(express.json({ limit: '6mb' }))
+    app.use('/api', createOtpAuthRouter({
+      backendMode: 'supabase',
+      nodeEnv: 'development',
+      otp: { tokenSecret: 'secret-for-test-signing-1234567890' },
+      supabase: { issuer: 'https://grosari.local', audience: 'authenticated' },
+    }, { supabaseClient: dbClient }))
+
+    const server = http.createServer(app).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      // Seed an active cashier user alongside an owner store
+      const ownerSignup = await postJson(server, '/api/auth/signup', {
+        username: 'ownerprof1',
+        password: 'OwnerPass1',
+        securityQuestion: 'What was the name of your first sari-sari store or childhood pet?',
+        securityAnswer: 'Bantay',
+        firstName: 'Maria',
+        lastName: 'Santos',
+        storeName: 'Maria Sari',
+      })
+      assert.equal(ownerSignup.status, 201)
+      dbClient.users.push({
+        user_id: 2,
+        store_id: ownerSignup.body.store.store_id,
+        username: 'cashierprof1',
+        mobile_number: null,
+        first_name: 'Ana',
+        last_name: 'Cruz',
+        profile_picture: null,
+        role: 'cashier',
+        status: 'active',
+        password_hash: hashPasswordScrypt('CashierPass1'),
+        security_question: 'What city or municipality were you born in?',
+        security_answer_hash: 'scrypt$00$00',
+      })
+
+      const cashierLogin = await postJson(server, '/api/auth/login', {
+        username: 'cashierprof1',
+        password: 'CashierPass1',
+      })
+      assert.equal(cashierLogin.status, 200)
+      const cashierAuth = { Authorization: `Bearer ${cashierLogin.body.token}` }
+
+      // Cashier avatar upload goes through backend service_role storage cleanly
+      const pngDataUrl = `data:image/png;base64,${Buffer.from('fake-png-bytes').toString('base64')}`
+      const avRes = await postJson(server, '/api/auth/profile/avatar', { imageDataUrl: pngDataUrl }, { headers: cashierAuth })
+      assert.equal(avRes.status, 200)
+      assert.match(avRes.body.avatarPath, /^1\/avatars\/2\/avatar-.*\.png$/)
+      assert.match(avRes.body.avatarUrl, /^https:\/\/signed\.example\/store-avatars\//)
+      assert.equal(storageOps[0].op, 'upload')
+      assert.equal(storageOps[0].bucket, 'store-avatars')
+
+      // Cashier GET /api/auth/profile returns user + signed avatarUrl
+      const profGet = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/profile`, { headers: cashierAuth })
+      const profGetBody = await profGet.json()
+      assert.equal(profGet.status, 200)
+      assert.equal(profGetBody.user.role, 'cashier')
+      assert.equal(profGetBody.avatarUrl, avRes.body.avatarUrl)
+
+      // Cashier PATCH /api/auth/profile updates first/last name without altering store.owner_name
+      const profPatch = await postJson(server, '/api/auth/profile', {
+        firstName: 'Ana Marie',
+        lastName: 'Reyes',
+      }, { method: 'PATCH', headers: cashierAuth })
+      assert.equal(profPatch.status, 200)
+      assert.equal(profPatch.body.user.first_name, 'Ana Marie')
+      assert.equal(dbClient.store[0].owner_name, 'Maria Santos')
+
+      // Step 1: Verify current password (401 on wrong, 200 on correct)
+      const wrongCur = await postJson(server, '/api/auth/verify-password', { currentPassword: 'WrongPass1' }, { headers: cashierAuth })
+      assert.equal(wrongCur.status, 401)
+      assert.equal(wrongCur.body.message, 'Current password is incorrect.')
+
+      const okCur = await postJson(server, '/api/auth/verify-password', { currentPassword: 'CashierPass1' }, { headers: cashierAuth })
+      assert.equal(okCur.status, 200)
+      assert.equal(okCur.body.verified, true)
+
+      // Step 2: Change password -> updates password_hash and verifies login with new password
+      const changeRes = await postJson(server, '/api/auth/password', {
+        currentPassword: 'CashierPass1',
+        newPassword: 'NewCashier9',
+      }, { method: 'PATCH', headers: cashierAuth })
+      assert.equal(changeRes.status, 200)
+      assert.equal(changeRes.body.message, 'Password updated successfully.')
+
+      assert.equal((await postJson(server, '/api/auth/login', {
+        username: 'cashierprof1',
+        password: 'NewCashier9',
+      })).status, 200)
+    } finally {
+      server.close()
+      await once(server, 'close')
+    }
+  })
 })

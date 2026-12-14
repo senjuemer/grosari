@@ -65,6 +65,8 @@ describe('Login 5-attempt 3-minute password lockout', () => {
     vi.setSystemTime(t0)
 
     const { container } = renderLogin()
+    expect(container.textContent).not.toMatch(/Verify with email code/i)
+    expect(screen.getByRole('link', { name: 'Forgot password?' })).toBeTruthy()
     expect(container.querySelector('#login-username').className).toContain('text-base')
     expect(container.querySelector('#login-password').className).toContain('text-base')
 

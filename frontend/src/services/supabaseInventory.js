@@ -1,3 +1,6 @@
+import { buildApiUrl } from './apiBaseUrl'
+import { createExpressSyncClient, shouldUseExpressSyncClient } from './expressSyncClient'
+import { getApiSessionToken } from './mobilePinAuth'
 import { supabase } from './supabase'
 
 const OWNER_PRODUCT_COLUMNS = 'product_id,store_id,category,sku,name,description,unit_code,unit_label,conversion_factor,purchase_cost,selling_price,barcode,is_default,image_path,supplier,expiration_date,created_at,updated_at'
@@ -110,18 +113,21 @@ export function mapSupabaseInventory({
   }
 }
 
-export async function loadSupabaseInventory({ user, client = supabase }) {
+export async function loadSupabaseInventory({ user, client = supabase } = {}) {
   if (!user?.storeId || !['owner', 'cashier'].includes(user.storeRole)) {
     throw new Error('An active Owner or Cashier store membership is required to load inventory.')
   }
 
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const storeId = user.storeId
   const canReadCost = user.storeRole === 'owner'
   const productColumns = canReadCost ? OWNER_PRODUCT_COLUMNS : CASHIER_PRODUCT_COLUMNS
 
   const [products, inventory] = await Promise.all([
-    loadTable(client, 'products', productColumns, storeId),
-    loadTable(client, 'inventory', INVENTORY_COLUMNS, storeId),
+    loadTable(activeClient, 'products', productColumns, storeId),
+    loadTable(activeClient, 'inventory', INVENTORY_COLUMNS, storeId),
   ])
 
   return mapSupabaseInventory({
@@ -140,10 +146,13 @@ function assertOwner(user) {
 
 export async function createSupabaseProduct({ user, product, client = supabase }) {
   assertOwner(user)
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const sid = toDbId(user.storeId)
   const nowIso = new Date().toISOString()
 
-  const { data: createdProduct, error: productError } = await client
+  const { data: createdProduct, error: productError } = await activeClient
     .from('products')
     .insert({
       store_id: sid,
@@ -161,6 +170,12 @@ export async function createSupabaseProduct({ user, product, client = supabase }
       image_path: product.image_path ?? null,
       supplier: product.supplier || null,
       expiration_date: product.expiration_date ?? null,
+      ...(activeClient.isExpressSyncClient
+        ? {
+            quantity: Number(product.initial_quantity ?? product.quantity ?? 0),
+            reorder_level: Number(product.reorder_level ?? 0),
+          }
+        : {}),
       created_at: nowIso,
       updated_at: nowIso,
     })
@@ -171,7 +186,16 @@ export async function createSupabaseProduct({ user, product, client = supabase }
     throw new Error(`Inventory create_product failed: ${productError?.message || 'Insert failed'}`)
   }
 
-  const { data: createdInv, error: invError } = await client
+  if (activeClient.isExpressSyncClient) {
+    return {
+      ...createdProduct,
+      inventory_id: createdProduct.inventory_id ?? null,
+      quantity: createdProduct.quantity ?? Number(product.initial_quantity ?? product.quantity ?? 0),
+      reorder_level: createdProduct.reorder_level ?? Number(product.reorder_level ?? 0),
+    }
+  }
+
+  const { data: createdInv, error: invError } = await activeClient
     .from('inventory')
     .insert({
       product_id: createdProduct.product_id,
@@ -187,7 +211,7 @@ export async function createSupabaseProduct({ user, product, client = supabase }
     throw new Error(`Inventory create_product failed: ${invError.message}`)
   }
 
-  await client.from('sync').insert({
+  await activeClient.from('sync').insert({
     store_id: sid,
     pos_id: null,
     entity_type: 'product',
@@ -207,6 +231,9 @@ export async function createSupabaseProduct({ user, product, client = supabase }
 export async function updateSupabaseProduct({ user, productId, product, client = supabase }) {
   assertOwner(user)
   if (!productId) throw new Error('A product ID is required to update inventory.')
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const sid = toDbId(user.storeId)
   const pid = toDbId(productId)
   const nowIso = new Date().toISOString()
@@ -227,8 +254,12 @@ export async function updateSupabaseProduct({ user, productId, product, client =
   if (product.image_path !== undefined) patch.image_path = product.image_path
   if (product.supplier !== undefined) patch.supplier = product.supplier
   if (product.expiration_date !== undefined) patch.expiration_date = product.expiration_date
+  if (activeClient.isExpressSyncClient) {
+    if (product.reorder_level !== undefined) patch.reorder_level = Number(product.reorder_level)
+    if (product.quantity !== undefined) patch.quantity = Number(product.quantity)
+  }
 
-  const { data, error } = await client
+  const { data, error } = await activeClient
     .from('products')
     .update(patch)
     .eq('store_id', sid)
@@ -238,11 +269,11 @@ export async function updateSupabaseProduct({ user, productId, product, client =
 
   if (error) throw new Error(`Inventory update_product failed: ${error.message}`)
 
-  if (product.reorder_level !== undefined || product.quantity !== undefined) {
+  if (!activeClient.isExpressSyncClient && (product.reorder_level !== undefined || product.quantity !== undefined)) {
     const invPatch = { updated_at: nowIso }
     if (product.reorder_level !== undefined) invPatch.reorder_level = Number(product.reorder_level)
     if (product.quantity !== undefined) invPatch.quantity = Number(product.quantity)
-    await client.from('inventory').update(invPatch).eq('store_id', sid).eq('product_id', pid)
+    await activeClient.from('inventory').update(invPatch).eq('store_id', sid).eq('product_id', pid)
   }
 
   return data
@@ -251,13 +282,18 @@ export async function updateSupabaseProduct({ user, productId, product, client =
 export async function archiveSupabaseProduct({ user, productId, client = supabase }) {
   assertOwner(user)
   if (!productId) throw new Error('A product ID is required to archive inventory.')
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const sid = toDbId(user.storeId)
   const pid = toDbId(productId)
 
-  const { error: invErr } = await client.from('inventory').delete().eq('store_id', sid).eq('product_id', pid)
-  if (invErr) throw new Error(`Inventory archive_product failed: ${invErr.message}`)
+  if (!activeClient.isExpressSyncClient) {
+    const { error: invErr } = await activeClient.from('inventory').delete().eq('store_id', sid).eq('product_id', pid)
+    if (invErr) throw new Error(`Inventory archive_product failed: ${invErr.message}`)
+  }
 
-  const { error: prodErr } = await client.from('products').delete().eq('store_id', sid).eq('product_id', pid)
+  const { error: prodErr } = await activeClient.from('products').delete().eq('store_id', sid).eq('product_id', pid)
   if (prodErr) throw new Error(`Inventory archive_product failed: ${prodErr.message}`)
 
   return { deleted: true, product_id: pid }
@@ -268,7 +304,10 @@ export async function adjustSupabaseStock({
   productId,
   variantId,
   quantityDelta,
+  operationId = null,
+  deviceId = null,
   client = supabase,
+  fetchImpl = globalThis.fetch,
 }) {
   assertOwner(user)
   const targetId = productId ?? variantId
@@ -279,9 +318,41 @@ export async function adjustSupabaseStock({
     throw new Error('Stock adjustment quantity must be a non-zero number.')
   }
 
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user, fetchImpl })
+    : client
   const sid = toDbId(user.storeId)
   const pid = toDbId(targetId)
-  const { data: current, error: readErr } = await client
+
+  if (activeClient.isExpressSyncClient) {
+    const fallbackUuid = typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : '11111111-1111-4111-8111-111111111111'
+    const response = await fetchImpl(buildApiUrl(`/api/stores/${encodeURIComponent(user.storeId)}/stock-adjustments`), {
+      method: 'POST',
+      credentials: 'omit',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getApiSessionToken()}`,
+      },
+      body: JSON.stringify({
+        device: deviceId || fallbackUuid,
+        operation: operationId || fallbackUuid,
+        payload: {
+          product_id: pid,
+          quantity_delta: Number(quantityDelta),
+        },
+      }),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      throw new Error(`Inventory adjust_stock failed: ${payload?.message || payload?.error?.message || response.status}`)
+    }
+    return payload?.data || payload
+  }
+
+  const { data: current, error: readErr } = await activeClient
     .from('inventory')
     .select('inventory_id,quantity,reorder_level')
     .eq('store_id', sid)
@@ -294,14 +365,14 @@ export async function adjustSupabaseStock({
 
   const nowIso = new Date().toISOString()
   const { data, error } = current
-    ? await client
+    ? await activeClient
       .from('inventory')
       .update({ quantity: nextQuantity, updated_at: nowIso })
       .eq('inventory_id', current.inventory_id)
       .eq('store_id', sid)
       .select('*')
       .single()
-    : await client
+    : await activeClient
       .from('inventory')
       .insert({ product_id: pid, store_id: sid, quantity: nextQuantity, reorder_level: 0, updated_at: nowIso })
       .select('*')
@@ -309,7 +380,7 @@ export async function adjustSupabaseStock({
 
   if (error) throw new Error(`Inventory adjust_stock failed: ${error.message}`)
 
-  await client.from('sync').insert({
+  await activeClient.from('sync').insert({
     store_id: sid,
     pos_id: null,
     entity_type: 'inventory',
@@ -341,7 +412,10 @@ export async function loadSupabaseStockMovements({
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
     throw new Error('Stock history limit must be between 1 and 500.')
   }
-  const { data, error } = await client
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
+  const { data, error } = await activeClient
     .from('sync')
     .select('sync_id,store_id,pos_id,entity_type,status,created_at,synced_at')
     .eq('store_id', toDbId(user.storeId))

@@ -3,6 +3,7 @@ import { toBigIntId } from '../database/deviceIdentity'
 import { getLocalScope } from '../database/localScope'
 import { fromDbPhMobile } from '../utils/phMobile'
 import { listStaff } from './staffManagement'
+import { createExpressSyncClient, shouldUseExpressSyncClient } from './expressSyncClient'
 import { getSyncDiagnostics, isHostedSyncEnabled, syncService } from './sync'
 import { supabase } from './supabase'
 import { getCachedStoreProfile, resolveCashierDisplayName } from './storeProfile'
@@ -288,10 +289,14 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
     }
   }
 
-  if (hosted && online && client?.from) {
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
+
+  if (hosted && online && activeClient?.from) {
     if (isOwner) {
       try {
-        const staffResult = await listStaff({ user, client })
+        const staffResult = await listStaff({ user, client: activeClient })
         if (Array.isArray(staffResult?.memberships)) {
           memberships = staffResult.memberships
           saveCachedStaff(scope.storeId, memberships)
@@ -322,16 +327,16 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
       eloadRows,
     ] = await Promise.all([
       safeCloudQuery(() =>
-        client
+        activeClient
           .from('store')
           .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,gcash_account_name,gcash_qr_path,timezone,currency,created_at,updated_at')
           .eq('store_id', sid)
           .limit(1),
       ),
-      safeCloudQuery(() => client.from('products').select(productCols).eq('store_id', sid)),
-      safeCloudQuery(() => client.from('inventory').select('inventory_id,product_id,store_id,quantity,reorder_level,updated_at').eq('store_id', sid)),
+      safeCloudQuery(() => activeClient.from('products').select(productCols).eq('store_id', sid)),
+      safeCloudQuery(() => activeClient.from('inventory').select('inventory_id,product_id,store_id,quantity,reorder_level,updated_at').eq('store_id', sid)),
       safeCloudQuery(() =>
-        client
+        activeClient
           .from('sales')
           .select(saleCols)
           .eq('pos.store_id', sid)
@@ -339,18 +344,18 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
           .order('sale_id', { ascending: false }),
       ),
       safeCloudQuery(() =>
-        client
+        activeClient
           .from('utang')
           .select('utang_id,sale_id,customer_name,contact_number,address,credit_limit,principal_amount,paid_amount,payment_amount,payment_method,reference_number,paid_at,status,due_date,notes,created_at,updated_at,sales!inner(sale_id,pos!inner(store_id))')
           .eq('sales.pos.store_id', sid),
       ),
       safeCloudQuery(() =>
-        client
+        activeClient
           .from('gcash')
           .select('gcash_id,option,customer_name,mobile_number,principal_amount,service_fee,reference_number,occurred_at,created_at')
           .order('gcash_id', { ascending: false }),
       ),
-      safeCloudQuery(() => client.from('eload').select(eloadCols).order('eload_id', { ascending: false })),
+      safeCloudQuery(() => activeClient.from('eload').select(eloadCols).order('eload_id', { ascending: false })),
     ])
 
     storeRecord = storeRows[0] || null

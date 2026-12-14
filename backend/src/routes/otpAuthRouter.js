@@ -13,7 +13,16 @@ import {
   verifySecurityAnswer,
 } from '../utils/authCredentials.js'
 import { createSupabaseBackendClient, isValidServiceRoleKey } from '../supabaseClient.js'
-import { dbId, sanitizeStoreRow, sanitizeUserRow } from '../supabase10TableService.js'
+import {
+  AVATAR_BUCKET,
+  buildStorageObjectPath,
+  createSignedStorageUrl,
+  dbId,
+  removeFromStorageBucket,
+  sanitizeStoreRow,
+  sanitizeUserRow,
+  uploadToStorageBucket,
+} from '../supabase10TableService.js'
 import { createMysql10TableClient } from '../mysql10TableService.js'
 import { wrapSupabaseClientWithMysqlFallback } from '../supabaseProduction.js'
 
@@ -893,6 +902,340 @@ export function createOtpAuthRouter(
       return res.json({
         ok: true,
         securityQuestion: updated.security_question || securityQuestion,
+        user: sanitizeUserRow(updated),
+      })
+    } catch (error) {
+      return next(error)
+    }
+  })
+
+  async function authenticateBearerSubject(req, res, fallbackMessage = 'Sign in again to manage your account.') {
+    if (!dbClient) {
+      res.status(503).json({ error: 'AUTH_UNAVAILABLE', message: 'Account service is unavailable on this server.' })
+      return null
+    }
+    const authHeader = String(req.get('authorization') || '')
+    const token = /^Bearer\s+(.+)$/i.exec(authHeader)?.[1]?.trim() || ''
+    if (!token) {
+      res.status(401).json({ error: 'UNAUTHORIZED', message: fallbackMessage })
+      return null
+    }
+    try {
+      const verified = await jwtVerify(token, new TextEncoder().encode(signingSecret))
+      const subject = verified?.payload?.sub || null
+      if (!subject) {
+        res.status(401).json({ error: 'UNAUTHORIZED', message: 'Your session is invalid or expired. Sign in again.' })
+        return null
+      }
+      return String(subject)
+    } catch {
+      res.status(401).json({ error: 'UNAUTHORIZED', message: 'Your session is invalid or expired. Sign in again.' })
+      return null
+    }
+  }
+
+  function parseAvatarDataUrl(dataUrl) {
+    const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(String(dataUrl || '').trim())
+    if (!match) return null
+    const buffer = Buffer.from(match[2], 'base64')
+    if (buffer.length <= 0 || buffer.length > 5 * 1024 * 1024) return null
+    const contentType = match[1].toLowerCase()
+    const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg'
+    return { contentType, ext, buffer }
+  }
+
+  // Authenticated profile read (works for both owner and cashier, returning signed avatarUrl via service_role)
+  router.get('/auth/profile', limiter, async (req, res, next) => {
+    try {
+      const subject = await authenticateBearerSubject(req)
+      if (!subject) return undefined
+      const { data: userRow, error: userErr } = await dbClient
+        .from('users')
+        .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
+        .eq('user_id', dbId(subject))
+        .maybeSingle()
+
+      if (userErr || !userRow) {
+        return res.status(userErr ? 500 : 404).json({ error: 'ACCOUNT_NOT_FOUND', message: 'Account not found.' })
+      }
+      const avatarUrl = userRow.profile_picture
+        ? await createSignedStorageUrl(dbClient, { bucket: AVATAR_BUCKET, path: userRow.profile_picture }).catch(() => null)
+        : null
+      return res.set('Cache-Control', 'no-store').json({
+        user: sanitizeUserRow(userRow),
+        avatarPath: userRow.profile_picture || null,
+        avatarUrl,
+      })
+    } catch (error) {
+      return next(error)
+    }
+  })
+
+  // Authenticated profile name/username update (works for both owner and cashier)
+  router.patch('/auth/profile', limiter, async (req, res, next) => {
+    try {
+      const subject = await authenticateBearerSubject(req)
+      if (!subject) return undefined
+
+      const firstName = String(req.body?.firstName ?? req.body?.first_name ?? '').trim().slice(0, 60)
+      const lastName = String(req.body?.lastName ?? req.body?.last_name ?? '').trim().slice(0, 60)
+      const rawUsername = req.body?.username
+      const nextUsername = rawUsername !== undefined ? normalizeUsername(rawUsername) : undefined
+
+      if (!firstName || !lastName) {
+        return res.status(400).json({ error: 'INVALID_NAME', message: 'First and last names are required.' })
+      }
+      if (rawUsername !== undefined && !nextUsername) {
+        return res.status(400).json({ error: 'INVALID_USERNAME', message: 'Username must be 3 to 12 English letters and numbers only.' })
+      }
+
+      const uid = dbId(subject)
+      const { data: existingUser, error: userErr } = await dbClient
+        .from('users')
+        .select('user_id,store_id,username,role,status')
+        .eq('user_id', uid)
+        .maybeSingle()
+
+      if (userErr || !existingUser) {
+        return res.status(userErr ? 500 : 404).json({ error: 'ACCOUNT_NOT_FOUND', message: 'Account not found.' })
+      }
+
+      if (nextUsername && nextUsername !== String(existingUser.username || '').toLowerCase()) {
+        const dup = await dbClient.from('users').select('user_id').eq('username', nextUsername).maybeSingle()
+        if (dup.error) {
+          return res.status(500).json({ error: 'LOOKUP_FAILED', message: dup.error.message || 'Could not verify username.' })
+        }
+        if (dup.data && String(dup.data.user_id) !== String(existingUser.user_id)) {
+          return res.status(409).json({ error: 'USERNAME_TAKEN', message: 'Username is already taken.' })
+        }
+      }
+
+      const nowIso = new Date(clock()).toISOString()
+      const { data: updated, error: updateErr } = await dbClient
+        .from('users')
+        .update({
+          first_name: firstName,
+          last_name: lastName,
+          ...(nextUsername ? { username: nextUsername } : {}),
+          updated_at: nowIso,
+        })
+        .eq('user_id', uid)
+        .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
+        .single()
+
+      if (updateErr || !updated) {
+        return res.status(500).json({ error: 'PROFILE_UPDATE_FAILED', message: updateErr?.message || 'Could not save profile.' })
+      }
+
+      if (existingUser.role === 'owner' && existingUser.store_id != null) {
+        const ownerName = `${firstName} ${lastName}`.trim().slice(0, 160)
+        await Promise.resolve(
+          dbClient
+            .from('store')
+            .update({ owner_name: ownerName, updated_at: nowIso })
+            .eq('store_id', dbId(existingUser.store_id)),
+        ).catch(() => {})
+      }
+
+      await dualDbSync?.mirrorStoreActivity({ storeId: existingUser.store_id ?? null, entityType: 'user' }).catch(() => {})
+      return res.json({
+        ok: true,
+        user: sanitizeUserRow(updated),
+      })
+    } catch (error) {
+      return next(error)
+    }
+  })
+
+  // Authenticated self-service avatar upload via backend service_role (bypasses browser Storage RLS)
+  router.post('/auth/profile/avatar', limiter, async (req, res, next) => {
+    try {
+      const subject = await authenticateBearerSubject(req)
+      if (!subject) return undefined
+      const { imageDataUrl, profilePicture, previousAvatarPath } = req.body || {}
+      const uid = dbId(subject)
+
+      const { data: userRow, error: userErr } = await dbClient
+        .from('users')
+        .select('user_id,store_id,profile_picture,status')
+        .eq('user_id', uid)
+        .maybeSingle()
+
+      if (userErr || !userRow) {
+        return res.status(userErr ? 500 : 404).json({ error: 'ACCOUNT_NOT_FOUND', message: 'Account not found.' })
+      }
+
+      let nextPath = profilePicture ?? null
+      if (imageDataUrl) {
+        const parsed = parseAvatarDataUrl(imageDataUrl)
+        if (!parsed) {
+          return res.status(400).json({ error: 'INVALID_AVATAR', message: 'Upload a PNG, JPEG, or WebP image (max 5 MB).' })
+        }
+        const storageScope = userRow.store_id != null ? String(userRow.store_id) : 'users'
+        nextPath = buildStorageObjectPath(`avatars/${userRow.user_id}/avatar`, storageScope, parsed.ext)
+        await uploadToStorageBucket(dbClient, {
+          bucket: AVATAR_BUCKET,
+          path: nextPath,
+          buffer: parsed.buffer,
+          contentType: parsed.contentType,
+        })
+      }
+
+      const nowIso = new Date(clock()).toISOString()
+      const { data: updated, error: updateErr } = await dbClient
+        .from('users')
+        .update({ profile_picture: nextPath, updated_at: nowIso })
+        .eq('user_id', uid)
+        .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
+        .single()
+
+      if (updateErr || !updated) {
+        if (imageDataUrl && nextPath) {
+          await removeFromStorageBucket(dbClient, { bucket: AVATAR_BUCKET, path: nextPath })
+        }
+        return res.status(500).json({ error: 'AVATAR_UPDATE_FAILED', message: updateErr?.message || 'Could not save profile picture.' })
+      }
+
+      const oldPath = previousAvatarPath || userRow.profile_picture
+      if (imageDataUrl && oldPath && oldPath !== nextPath) {
+        await removeFromStorageBucket(dbClient, { bucket: AVATAR_BUCKET, path: oldPath })
+      }
+
+      const avatarUrl = nextPath
+        ? await createSignedStorageUrl(dbClient, { bucket: AVATAR_BUCKET, path: nextPath }).catch(() => null)
+        : null
+      await dualDbSync?.mirrorStoreActivity({ storeId: userRow.store_id ?? null, entityType: 'user' }).catch(() => {})
+      return res.set('Cache-Control', 'no-store').json({
+        ok: true,
+        avatarPath: nextPath,
+        avatarUrl,
+        user: sanitizeUserRow(updated),
+      })
+    } catch (error) {
+      return next(error)
+    }
+  })
+
+  // Authenticated self-service avatar delete
+  router.delete('/auth/profile/avatar', limiter, async (req, res, next) => {
+    try {
+      const subject = await authenticateBearerSubject(req)
+      if (!subject) return undefined
+      const uid = dbId(subject)
+      const { data: userRow, error: userErr } = await dbClient
+        .from('users')
+        .select('user_id,store_id,profile_picture')
+        .eq('user_id', uid)
+        .maybeSingle()
+
+      if (userErr || !userRow) {
+        return res.status(userErr ? 500 : 404).json({ error: 'ACCOUNT_NOT_FOUND', message: 'Account not found.' })
+      }
+      const pathToRemove = req.body?.avatarPath || userRow.profile_picture || null
+      if (pathToRemove) {
+        await removeFromStorageBucket(dbClient, { bucket: AVATAR_BUCKET, path: pathToRemove })
+      }
+      const nowIso = new Date(clock()).toISOString()
+      const { data: updated, error: updateErr } = await dbClient
+        .from('users')
+        .update({ profile_picture: null, updated_at: nowIso })
+        .eq('user_id', uid)
+        .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
+        .single()
+
+      if (updateErr || !updated) {
+        return res.status(500).json({ error: 'AVATAR_DELETE_FAILED', message: updateErr?.message || 'Could not remove profile picture.' })
+      }
+      await dualDbSync?.mirrorStoreActivity({ storeId: userRow.store_id ?? null, entityType: 'user' }).catch(() => {})
+      return res.set('Cache-Control', 'no-store').json({
+        ok: true,
+        deleted: true,
+        user: sanitizeUserRow(updated),
+      })
+    } catch (error) {
+      return next(error)
+    }
+  })
+
+  // Step 1 of Privacy & Security inline password change: verify current password
+  router.post('/auth/verify-password', limiter, async (req, res, next) => {
+    try {
+      const subject = await authenticateBearerSubject(req)
+      if (!subject) return undefined
+      const currentPassword = String(req.body?.currentPassword ?? '')
+      if (!currentPassword) {
+        return res.status(400).json({ verified: false, error: 'INVALID_PASSWORD', message: 'Enter your current password.' })
+      }
+      const { data: userRow, error: userErr } = await dbClient
+        .from('users')
+        .select('user_id,password_hash,status')
+        .eq('user_id', dbId(subject))
+        .maybeSingle()
+
+      if (userErr || !userRow) {
+        return res.status(userErr ? 500 : 404).json({ verified: false, error: 'ACCOUNT_NOT_FOUND', message: 'Account not found.' })
+      }
+      if (!verifyPasswordScrypt(currentPassword, userRow.password_hash)) {
+        return res.status(401).json({ verified: false, error: 'INVALID_PASSWORD', message: 'Current password is incorrect.' })
+      }
+      return res.json({ verified: true })
+    } catch (error) {
+      return next(error)
+    }
+  })
+
+  // Step 2 of Privacy & Security inline password change: save new salted scrypt password
+  router.patch('/auth/password', limiter, async (req, res, next) => {
+    try {
+      const subject = await authenticateBearerSubject(req)
+      if (!subject) return undefined
+      const currentPassword = String(req.body?.currentPassword ?? '')
+      const newPassword = String(req.body?.newPassword ?? '')
+      if (!currentPassword) {
+        return res.status(400).json({ error: 'INVALID_PASSWORD', message: 'Current password verification is required.' })
+      }
+      if (!isValidPassword(newPassword)) {
+        return res.status(400).json({
+          error: 'INVALID_NEW_PASSWORD',
+          message: 'New password must be at least 6 characters and combine English letters and numbers.',
+        })
+      }
+
+      const uid = dbId(subject)
+      const { data: userRow, error: userErr } = await dbClient
+        .from('users')
+        .select('user_id,store_id,username,password_hash,status')
+        .eq('user_id', uid)
+        .maybeSingle()
+
+      if (userErr || !userRow) {
+        return res.status(userErr ? 500 : 404).json({ error: 'ACCOUNT_NOT_FOUND', message: 'Account not found.' })
+      }
+      if (!verifyPasswordScrypt(currentPassword, userRow.password_hash)) {
+        return res.status(401).json({ error: 'INVALID_PASSWORD', message: 'Current password is incorrect.' })
+      }
+
+      const nowIso = new Date(clock()).toISOString()
+      const { data: updated, error: updateErr } = await dbClient
+        .from('users')
+        .update({
+          password_hash: hashPasswordScrypt(newPassword),
+          updated_at: nowIso,
+        })
+        .eq('user_id', uid)
+        .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at')
+        .single()
+
+      if (updateErr || !updated) {
+        return res.status(500).json({ error: 'PASSWORD_UPDATE_FAILED', message: updateErr?.message || 'Could not update password.' })
+      }
+      if (userRow.username) {
+        clearAllLockoutsForUser(normalizeUsername(userRow.username) || userRow.username)
+      }
+      await dualDbSync?.mirrorStoreActivity({ storeId: userRow.store_id ?? null, entityType: 'user' }).catch(() => {})
+      return res.json({
+        ok: true,
+        message: 'Password updated successfully.',
         user: sanitizeUserRow(updated),
       })
     } catch (error) {

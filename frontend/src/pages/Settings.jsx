@@ -157,8 +157,12 @@ function StoreSettings({ user, updateOfflineUserProfile }) {
 export default function SettingsPage() {
   const { user, updateOfflineUserProfile } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
+  const isOwner = user?.storeRole === 'owner' || user?.role === 'admin'
+  const visibleSections = isOwner
+    ? sections
+    : [{ id: 'profile', label: 'My Profile', icon: CircleUserRound }]
   const requestedSection = searchParams.get('section')
-  const activeSection = sections.some((section) => section.id === requestedSection) ? requestedSection : 'profile'
+  const activeSection = visibleSections.some((section) => section.id === requestedSection) ? requestedSection : 'profile'
 
   function selectSection(sectionId) {
     setSearchParams({ section: sectionId }, { replace: true })
@@ -166,10 +170,15 @@ export default function SettingsPage() {
 
   return (
     <main className="mx-auto max-w-[1100px] p-4 pb-24 lg:p-8 lg:pb-8">
-      <PageHeader title="Settings" description="Manage your personal account, store, staff, and local system information." />
+      <PageHeader
+        title="Settings"
+        description={isOwner
+          ? 'Manage your personal account, store, staff, and local system information.'
+          : 'Manage your personal profile, photo, and password security.'}
+      />
       <div className="mt-5 grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
         <nav aria-label="Settings sections" aria-orientation="vertical" className="flex flex-col gap-2" role="tablist">
-          {sections.map((section) => {
+          {visibleSections.map((section) => {
             const Icon = section.icon
             const selected = activeSection === section.id
             return <button key={section.id} type="button" role="tab" aria-selected={selected} onClick={() => selectSection(section.id)} className={`flex min-h-12 items-center gap-2 rounded-xl px-3 text-left text-xs font-bold transition sm:text-sm ${selected ? 'bg-sari-700 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-600 hover:bg-sari-50 hover:text-sari-800'}`}><Icon size={17} className="shrink-0" /><span>{section.label}</span></button>
@@ -178,10 +187,10 @@ export default function SettingsPage() {
 
         <div role="tabpanel" className="min-w-0">
           {activeSection === 'profile' && <MyProfileSettings />}
-          {activeSection === 'store' && <StoreSettings user={user} updateOfflineUserProfile={updateOfflineUserProfile} />}
-          {activeSection === 'staff' && <StaffManagement />}
-          {activeSection === 'sync-center' && <SyncCenter embedded />}
-          {activeSection === 'integration-guide' && <IntegrationGuide embedded />}
+          {isOwner && activeSection === 'store' && <StoreSettings user={user} updateOfflineUserProfile={updateOfflineUserProfile} />}
+          {isOwner && activeSection === 'staff' && <StaffManagement />}
+          {isOwner && activeSection === 'sync-center' && <SyncCenter embedded />}
+          {isOwner && activeSection === 'integration-guide' && <IntegrationGuide embedded />}
         </div>
       </div>
     </main>

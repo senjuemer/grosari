@@ -2,26 +2,57 @@ import { Database, Radio, Server, ShoppingBasket } from 'lucide-react'
 import PageHeader from '../components/common/PageHeader'
 
 const flows = [
-  { icon: ShoppingBasket, title: '1. Record a sale', text: 'The POS validates sale details and stores supported transactions in this browser’s local database.' },
-  { icon: Database, title: '2. Keep local records', text: 'Dexie/IndexedDB stores supported records on the current browser profile. A phone and laptop have separate databases.' },
-  { icon: Radio, title: '3. Review sync status', text: 'The Sync Center shows local queue and reconciliation information. Cloud synchronization is disabled in this local-only setup.' },
-  { icon: Server, title: '4. Future integrations', text: 'Express remains available for the application’s existing local APIs. No external database, payment gateway, or hosted sync is configured here.' },
+  {
+    icon: ShoppingBasket,
+    title: '1. Express Backend & Supabase Primary',
+    text: 'All authenticated POS sales, inventory updates, Utang, GCash, eLoad, and profile edits go through the Express API using Supabase service credentials (bypassing browser anon RLS safely).',
+  },
+  {
+    icon: Database,
+    title: '2. Offline IndexedDB Outbox',
+    text: 'When store internet drops, Dexie/IndexedDB captures sales and pending operations locally on this device and flushes them automatically once connectivity returns.',
+  },
+  {
+    icon: Radio,
+    title: '3. Local MySQL Workbench Mirror (grosari_local)',
+    text: 'Running the local Express backend alongside MySQL 8.4 (127.0.0.1:3306) keeps all 10 core tables (users, store, products, pos, inventory, sales, utang, gcash, eload, sync) mirrored bidirectionally every 20 seconds and immediately on writes.',
+  },
+  {
+    icon: Server,
+    title: '4. Desktop Dual-Database Setup',
+    text: 'Start the local backend with "npm --prefix backend run dev" (BACKEND_MODE=supabase + DB_HOST=127.0.0.1 DB_NAME=grosari_local in backend/.env) and point desktop VITE_API_BASE_URL=http://localhost:4000 (or trigger Sync Center).',
+  },
 ]
 
 export default function IntegrationGuide({ embedded = false }) {
   const Container = embedded ? 'section' : 'main'
   return (
     <Container className={`${embedded ? '' : 'mx-auto max-w-[1000px]'} space-y-5`}>
-      <PageHeader title="Integration Guide" description="A reference to the current local data boundaries and future integration points." />
+      <PageHeader title="Integration Guide" description="How Grosari connects Express, Supabase PostgreSQL, browser offline storage, and local MySQL Workbench." />
       <div className="grid gap-4 sm:grid-cols-2">
         {flows.map((flow) => {
           const Icon = flow.icon
-          return <article key={flow.title} className="rounded-2xl border border-slate-200 bg-white p-5"><span className="grid h-11 w-11 place-items-center rounded-xl bg-sari-50 text-sari-700"><Icon /></span><h2 className="mt-4 font-black">{flow.title}</h2><p className="mt-2 text-sm leading-6 text-slate-500">{flow.text}</p></article>
+          return (
+            <article key={flow.title} className="rounded-2xl border border-slate-200 bg-white p-5">
+              <span className="grid h-11 w-11 place-items-center rounded-xl bg-sari-50 text-sari-700"><Icon /></span>
+              <h2 className="mt-4 font-black">{flow.title}</h2>
+              <p className="mt-2 text-sm leading-6 text-slate-500">{flow.text}</p>
+            </article>
+          )
         })}
       </div>
-      <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
-        <h2 className="font-black text-amber-900">Current integration boundary</h2>
-        <p className="mt-2 text-sm leading-6 text-amber-800">This is a reference only. No Supabase connection, external database, automatic GCash verification, or cloud synchronization is active. Local records and settings remain specific to each browser.</p>
+      <section className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
+        <h2 className="font-black text-emerald-950">Local MySQL Mirror Quick Commands</h2>
+        <pre className="mt-2 overflow-x-auto rounded-xl bg-white/90 p-3 font-mono text-xs text-slate-800">
+{`# backend/.env
+BACKEND_MODE=supabase
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_NAME=grosari_local
+
+# Run local Express server with live Supabase <-> MySQL dual-write & 20s mirror
+npm --prefix backend run dev`}
+        </pre>
       </section>
     </Container>
   )

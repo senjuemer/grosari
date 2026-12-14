@@ -31,4 +31,23 @@ describe('main navigation', () => {
     expect(navigation.queryByText('Sync Center')).toBeNull()
     expect(navigation.queryByText('Integration Guide')).toBeNull()
   })
+
+  it('exposes Settings (My Profile) to cashiers while keeping admin-only modules hidden', () => {
+    render(
+      <MemoryRouter>
+        <Sidebar collapsed={false} onToggle={() => {}} role="cashier" user={{ username: 'cash1' }} />
+      </MemoryRouter>,
+    )
+    const navigation = within(screen.getByRole('navigation', { name: 'Main navigation' }))
+    expect(navigation.getAllByRole('link').map((link) => link.textContent.trim())).toEqual([
+      'POS',
+      'Dashboard',
+      'Sales & Transactions',
+      'Customers',
+      'Utang',
+      'GCash Services',
+      'Settings',
+    ])
+    expect(screen.getByText(/@cash1 · Cashier/)).toBeTruthy()
+  })
 })

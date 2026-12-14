@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clearApiSessionToken, setApiSessionToken } from './mobilePinAuth'
+import { createMysqlSyncClient, listMysqlSyncClients } from './mysqlSyncClients'
+import { adjustSupabaseStock, createSupabaseProduct } from './supabaseInventory'
 import {
   createExpressSyncClient,
   emitLocalMutation,
@@ -87,5 +89,73 @@ describe('expressSyncClient', () => {
     emitLocalMutation('sale')
     expect(listener).toHaveBeenCalledTimes(1)
     window.removeEventListener('grosari:local-mutation', listener)
+  })
+
+  it('routes createSupabaseProduct, adjustSupabaseStock, and mysqlSyncClients through Express without direct anon RLS or Supabase RPC', async () => {
+    vi.stubEnv('VITE_LOCAL_ONLY', 'false')
+    vi.stubEnv('VITE_API_BASE_URL', 'https://grosari-backend.onrender.com')
+    setApiSessionToken('owner.jwt.token')
+
+    const requests = []
+    const fetchMock = vi.fn(async (url, init) => {
+      requests.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null })
+      if (url.endsWith('/products')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: { product_id: 404, store_id: 10, name: 'Sardines', quantity: 12, reorder_level: 3 },
+          }),
+        }
+      }
+      if (url.endsWith('/stock-adjustments')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: { inventory_id: 8, product_id: 404, quantity: 17 } }),
+        }
+      }
+      if (url.endsWith('/sync/clients')) {
+        return {
+          ok: true,
+          status: init?.method === 'POST' ? 201 : 200,
+          json: async () => init?.method === 'POST'
+            ? { id: 'client-1', token: 'grosari_sync_tok', config: { host: '127.0.0.1', port: 3306, database: 'grosari_local' } }
+            : { clients: [{ id: 'client-1', label: 'MySQL Bridge' }] },
+        }
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    })
+
+    // Ensure createSupabaseProduct works through Express when default client is active
+    const owner = { id: '1', storeId: '10', storeRole: 'owner' }
+    const created = await createSupabaseProduct({
+      user: owner,
+      product: { name: 'Sardines', selling_price: 25, initial_quantity: 12, reorder_level: 3 },
+      client: createExpressSyncClient({ user: owner, fetchImpl: fetchMock }),
+    })
+    expect(created.product_id).toBe(404)
+    expect(created.quantity).toBe(12)
+
+    const adjusted = await adjustSupabaseStock({
+      user: owner,
+      productId: 404,
+      quantityDelta: 5,
+      fetchImpl: fetchMock,
+    })
+    expect(adjusted.quantity).toBe(17)
+
+    const clients = await listMysqlSyncClients({ storeId: '10', fetchImpl: fetchMock })
+    expect(clients[0].id).toBe('client-1')
+
+    const createdSync = await createMysqlSyncClient({ storeId: '10', label: 'Workbench Bridge', fetchImpl: fetchMock })
+    expect(createdSync.token).toBe('grosari_sync_tok')
+
+    expect(requests.map((r) => `${r.method || 'GET'} ${r.url}`)).toEqual([
+      'POST https://grosari-backend.onrender.com/api/stores/10/products',
+      'POST https://grosari-backend.onrender.com/api/stores/10/stock-adjustments',
+      'GET https://grosari-backend.onrender.com/api/stores/10/sync/clients',
+      'POST https://grosari-backend.onrender.com/api/stores/10/sync/clients',
+    ])
   })
 })

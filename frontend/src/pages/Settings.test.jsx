@@ -145,4 +145,20 @@ describe('Settings sections', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Integration Guide' }))
     expect(screen.getByText('Integration reference section')).toBeTruthy()
   })
+
+  it('restricts cashier Settings view exclusively to My Profile', () => {
+    user.storeRole = 'cashier'
+    user.role = 'cashier'
+    try {
+      renderSettings('/settings?section=store')
+      expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['My Profile'])
+      expect(screen.getByText('Owner profile section')).toBeTruthy()
+      expect(screen.queryByRole('tab', { name: 'Store' })).toBeNull()
+      expect(screen.queryByRole('tab', { name: 'Staff' })).toBeNull()
+      expect(screen.queryByRole('tab', { name: 'Sync Center' })).toBeNull()
+    } finally {
+      user.storeRole = 'owner'
+      user.role = 'admin'
+    }
+  })
 })

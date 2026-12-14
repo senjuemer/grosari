@@ -8,9 +8,10 @@ export function emitLocalMutation(entityType = 'all') {
 }
 
 export function shouldUseExpressSyncClient(client, defaultClient) {
+  const localOnly = String(import.meta.env?.VITE_LOCAL_ONLY || '').trim() === 'true'
   return Boolean(
     client === defaultClient
-    && !client?.isLocalStub
+    && !(client?.isLocalStub && localOnly)
     && getApiSessionToken()
     && resolveApiBaseUrl({}),
   )
@@ -78,6 +79,30 @@ export function createExpressSyncClient({ user, fetchImpl = globalThis.fetch } =
       },
     },
     async rpc(method, args = {}) {
+      if (method === 'list_mysql_sync_clients') {
+        const res = await apiJson(`/api/stores/${encodeURIComponent(args.target_store || storeId)}/sync/clients`, { fetchImpl })
+        if (res.error) return res
+        return { data: res.data?.clients ?? res.data ?? [], error: null }
+      }
+      if (method === 'create_mysql_sync_client') {
+        const res = await apiJson(`/api/stores/${encodeURIComponent(args.target_store || storeId)}/sync/clients`, {
+          method: 'POST',
+          body: {
+            label: args.client_label || args.label || 'Local MySQL Mirror',
+            ttlDays: args.ttl_days ?? args.ttlDays ?? 90,
+          },
+          fetchImpl,
+        })
+        if (res.error) return res
+        return { data: res.data, error: null }
+      }
+      if (method === 'revoke_mysql_sync_client') {
+        const res = await apiJson(
+          `/api/stores/${encodeURIComponent(args.target_store || storeId)}/sync/clients/${encodeURIComponent(args.target_client || args.clientId)}`,
+          { method: 'DELETE', fetchImpl },
+        )
+        return res
+      }
       if (method === 'register_store_device') {
         const deviceId = args.operation || (typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : String(Date.now()))
         return { data: deviceId, error: null }
@@ -135,7 +160,7 @@ export function createExpressSyncClient({ user, fetchImpl = globalThis.fetch } =
             return wrapSingle(res.data, res.error)
           }
           const res = await apiJson(`/api/stores/${sid}/store`, { fetchImpl })
-          return wrapSingle(res.data, res.error)
+          return wrapSingle(res.data?.store ?? res.data, res.error)
         }
 
         if (table === 'products') {
@@ -158,7 +183,22 @@ export function createExpressSyncClient({ user, fetchImpl = globalThis.fetch } =
         }
 
         if (table === 'inventory') {
-          if (state.op === 'insert' || state.op === 'update') {
+          if (state.op === 'insert') {
+            return wrapSingle(state.payload, null)
+          }
+          if (state.op === 'update') {
+            const pid = state.filters.find(([k]) => k === 'product_id')?.[1]
+            if (pid != null && (state.payload?.quantity !== undefined || state.payload?.reorder_level !== undefined)) {
+              const res = await apiJson(`/api/stores/${sid}/products/${encodeURIComponent(pid)}`, {
+                method: 'PATCH',
+                body: {
+                  ...(state.payload?.quantity !== undefined ? { quantity: state.payload.quantity } : {}),
+                  ...(state.payload?.reorder_level !== undefined ? { reorder_level: state.payload.reorder_level } : {}),
+                },
+                fetchImpl,
+              })
+              return wrapSingle(res.data || state.payload, res.error)
+            }
             return wrapSingle(state.payload, null)
           }
           if (state.op === 'delete') {
@@ -166,6 +206,20 @@ export function createExpressSyncClient({ user, fetchImpl = globalThis.fetch } =
           }
           const res = await apiJson(`/api/stores/${sid}/inventory`, { fetchImpl })
           return wrapSingle(res.data?.rows ?? res.data ?? [], res.error)
+        }
+
+        if (table === 'sales') {
+          const res = await apiJson(`/api/stores/${sid}/sales`, { fetchImpl })
+          let rows = Array.isArray(res.data?.rows) ? res.data.rows : (Array.isArray(res.data) ? res.data : [])
+          const statusEq = state.filters.find(([k]) => k === 'status')?.[1]
+          if (statusEq) rows = rows.filter((r) => r.status === statusEq)
+          return wrapSingle(rows, res.error)
+        }
+
+        if (table === 'users') {
+          const res = await apiJson('/api/auth/profile', { fetchImpl })
+          const u = res.data?.user ?? null
+          return wrapSingle(state.singleMode ? u : (u ? [u] : []), res.error)
         }
 
         if (table === 'gcash') {

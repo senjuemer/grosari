@@ -300,8 +300,11 @@ export async function fetchAndCacheActorProfile({ user, client = supabase, allow
   if (!user?.id || !isHostedSyncEnabled({ allowHosted }) || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
     return null
   }
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   try {
-    const { data } = await client
+    const { data } = await activeClient
       .from('users')
       .select('user_id, first_name, last_name')
       .eq('user_id', toDbId(user.id))
@@ -569,8 +572,12 @@ export async function saveStoreProfile({ user, values, client = supabase, forceO
     const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false
     const hosted = isHostedSyncEnabled({ allowHosted })
 
+    const activeClient = shouldUseExpressSyncClient(client, supabase)
+      ? createExpressSyncClient({ user })
+      : client
+
     if (online && hosted && !forceOverwrite && current.source === 'local' && !current.pendingSync) {
-      const fresh = await queryCloudStoreRow({ storeId: user.storeId, client }).catch(() => null)
+      const fresh = await queryCloudStoreRow({ storeId: user.storeId, client: activeClient }).catch(() => null)
       if (fresh) {
         current = normalizeStoreProfile(
           { ...fresh, storeId: user.storeId, source: 'cloud' },
@@ -634,10 +641,6 @@ export async function saveStoreProfile({ user, values, client = supabase, forceO
         profile: pendingRecord,
       }
     }
-
-    const activeClient = shouldUseExpressSyncClient(client, supabase)
-      ? createExpressSyncClient({ user })
-      : client
 
     const callSaveUpdate = async (draftValues) =>
       activeClient

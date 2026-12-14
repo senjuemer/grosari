@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { storeIdSourceFromPaths } from '../storeAuthorization.js'
@@ -46,7 +46,132 @@ export function createSyncRouter({
   const router = Router()
   const store = storeIdSourceFromPaths('params.storeId')
   const completedOperations = new Map()
+  const syncClientsByStore = new Map()
   router.use(rateLimit({ windowMs: 60000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false }))
+
+  function getStoreSyncClients(storeId) {
+    const key = String(storeId)
+    if (!syncClientsByStore.has(key)) syncClientsByStore.set(key, [])
+    return syncClientsByStore.get(key)
+  }
+
+  function buildBridgeConfig() {
+    const dbHost = String(process.env.DB_HOST || '127.0.0.1').trim()
+    const dbPort = Number(process.env.DB_PORT || 3306)
+    const dbName = String(process.env.DB_NAME || 'grosari_local').trim()
+    return {
+      host: dbHost,
+      port: Number.isFinite(dbPort) ? dbPort : 3306,
+      database: dbName,
+      viteApiBaseUrl: `http://localhost:${process.env.PORT || 4000}`,
+      syncIntervalMs: 20_000,
+    }
+  }
+
+  router.get(
+    '/stores/:storeId/sync/clients',
+    authStack.requireSupabaseAuth,
+    authStack.requireStorePermission(store, 'settings.manage'),
+    async (req, res) => {
+      try {
+        const storeId = req.storeAuthorization.storeId
+        const clients = getStoreSyncClients(storeId)
+        const status = dualDbSync ? await dualDbSync.getStatus().catch(() => null) : null
+        return res.set('Cache-Control', 'no-store').json({
+          clients,
+          config: buildBridgeConfig(),
+          dualDbStatus: status,
+        })
+      } finally {
+        clearSupabaseRequestContext(req)
+      }
+    },
+  )
+
+  router.post(
+    '/stores/:storeId/sync/clients',
+    authStack.requireSupabaseAuth,
+    authStack.requireStorePermission(store, 'settings.manage'),
+    async (req, res, next) => {
+      try {
+        const storeId = req.storeAuthorization.storeId
+        const label = String(req.body?.label || req.body?.client_label || 'Local MySQL Mirror').trim().slice(0, 120) || 'Local MySQL Mirror'
+        const ttlDays = Math.min(365, Math.max(1, Number(req.body?.ttlDays ?? req.body?.ttl_days ?? 90) || 90))
+        const clientId = randomUUID()
+        const now = new Date()
+        const expiresAt = new Date(now.getTime() + ttlDays * 86_400_000)
+        const secret = process.env.OTP_TOKEN_SECRET || process.env.JWT_SECRET || 'grosari-local-mysql-sync-bridge'
+        const payloadB64 = Buffer.from(JSON.stringify({
+          cid: clientId,
+          sid: String(storeId),
+          label,
+          exp: Math.floor(expiresAt.getTime() / 1000),
+        }), 'utf8').toString('base64url')
+        const sig = createHmac('sha256', secret).update(payloadB64).digest('base64url')
+        const token = `grosari_sync_${payloadB64}.${sig}`
+
+        const record = {
+          id: clientId,
+          store_id: dbId(storeId),
+          label,
+          created_at: now.toISOString(),
+          expires_at: expiresAt.toISOString(),
+          last_seen_at: now.toISOString(),
+          last_checkpoint_seq: 0,
+          revoked_at: null,
+        }
+        const list = getStoreSyncClients(storeId)
+        list.unshift(record)
+        if (list.length > 25) list.length = 25
+
+        const activeClient = await Promise.resolve(
+          clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken }),
+        ).catch(() => null)
+        if (activeClient?.from) {
+          await Promise.resolve(activeClient.from('sync').insert({
+            store_id: dbId(storeId),
+            pos_id: null,
+            entity_type: 'sync_client',
+            status: 'synced',
+            created_at: now.toISOString(),
+            synced_at: now.toISOString(),
+          })).catch(() => {})
+        }
+
+        return res.status(201).set('Cache-Control', 'no-store').json({
+          id: clientId,
+          client: record,
+          token,
+          config: buildBridgeConfig(),
+        })
+      } catch (error) {
+        return next(error)
+      } finally {
+        clearSupabaseRequestContext(req)
+      }
+    },
+  )
+
+  router.delete(
+    '/stores/:storeId/sync/clients/:clientId',
+    authStack.requireSupabaseAuth,
+    authStack.requireStorePermission(store, 'settings.manage'),
+    async (req, res) => {
+      try {
+        const storeId = req.storeAuthorization.storeId
+        const targetId = String(req.params.clientId || '')
+        const list = getStoreSyncClients(storeId)
+        const target = list.find((c) => String(c.id) === targetId)
+        if (!target) {
+          return res.status(404).json({ message: 'Sync client not found.' })
+        }
+        target.revoked_at = new Date().toISOString()
+        return res.set('Cache-Control', 'no-store').json({ revoked: true, id: targetId, client: target })
+      } finally {
+        clearSupabaseRequestContext(req)
+      }
+    },
+  )
 
   // POST /stores/:storeId/sync/flush -> pushes MySQL pending `sync` rows to Supabase
   router.post(
