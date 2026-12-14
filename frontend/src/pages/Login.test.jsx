@@ -35,6 +35,7 @@ describe('Login 5-attempt 3-minute password lockout', () => {
     await db.open()
     await saveOfflineUserCredential({
       username: 'anacruz1',
+      email: 'ana@grosari.ph',
       password: 'CashierPass1',
       userProfile: {
         id: 'cashier-1',
@@ -58,12 +59,14 @@ describe('Login 5-attempt 3-minute password lockout', () => {
     await db.delete()
   })
 
-  it('tracks 4 failed attempts, locks on the 5th for 03:00, ticks down, and auto-unlocks at 00:00', async () => {
+  it('tracks 4 failed attempts, locks on the 5th for 03:00, ticks down, and auto-unlocks at 00:00 with 16px mobile inputs', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     const t0 = new Date('2026-06-01T08:00:00.000Z').getTime()
     vi.setSystemTime(t0)
 
     const { container } = renderLogin()
+    expect(container.querySelector('#login-username').className).toContain('text-base')
+    expect(container.querySelector('#login-password').className).toContain('text-base')
 
     const submitWrongPassword = async (expectedRegex) => {
       enterUsernameAndPassword(container, 'AnaCruz1', 'WrongPass9')

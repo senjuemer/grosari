@@ -16,8 +16,10 @@ import {
   clearApiSessionToken,
   getApiSessionToken,
   loginWithUsernamePassword as loginWithUsernamePasswordService,
-  resetPasswordWithRecoveryCode as resetPasswordWithRecoveryCodeService,
+  resetPasswordWithEmailCode as resetPasswordWithEmailCodeService,
+  sendForgotPasswordCode as sendForgotPasswordCodeService,
   signUpWithUsernamePassword as signUpWithUsernamePasswordService,
+  verifyForgotPasswordCode as verifyForgotPasswordCodeService,
 } from '../services/mobilePinAuth'
 
 const OFFLINE_SESSION_KEY = 'grosari:offline-session'
@@ -53,7 +55,7 @@ async function getGrosariUser(authUser, selectedStoreId) {
   const uid = toBigIntId(authUser.id) ?? authUser.id
   const { data, error } = await supabase
     .from('users')
-    .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status')
+    .select('user_id,store_id,username,email,mobile_number,first_name,last_name,profile_picture,role,status')
     .eq('user_id', uid)
     .eq('status', 'active')
     .limit(1000)
@@ -92,7 +94,7 @@ async function getGrosariUser(authUser, selectedStoreId) {
   const base = {
     id: primaryUser?.user_id != null ? String(primaryUser.user_id) : String(authUser.id),
     username: primaryUser?.username ? String(primaryUser.username).toLowerCase() : null,
-    email: authUser.email,
+    email: primaryUser?.email ? String(primaryUser.email).toLowerCase() : authUser.email,
     mobileNumber: fromDbPhMobile(primaryUser?.mobile_number) || '',
     avatarPath: primaryUser?.profile_picture || null,
     firstName,
@@ -216,41 +218,37 @@ export function AuthProvider({ children }) {
     }
   }, [refreshSession])
 
-  const loginWithPassword = useCallback(async ({ username, password }) => {
+  const loginWithPassword = useCallback(async ({ username, password, onStatusChange = null }) => {
     const currentRequest = ++requestId.current
     setSessionError('')
-    const outcome = await loginWithUsernamePasswordService({ username, password })
+    const outcome = await loginWithUsernamePasswordService({ username, password, onStatusChange })
     if (currentRequest !== requestId.current) throw new Error('Your session changed. Sign in again.')
     writeOfflineSession(outcome.user)
     setUser(outcome.user)
     return outcome.user
   }, [])
 
-  const activateUserSession = useCallback((profile) => {
-    if (!profile) return null
-    writeOfflineSession(profile?.id && profile?.storeId ? profile : null)
-    setUser(profile)
-    return profile
-  }, [])
-
-  const registerWithUsernamePassword = useCallback(async ({ deferSessionActivation = false, ...payload }) => {
+  const registerWithUsernamePassword = useCallback(async (payload) => {
     const currentRequest = ++requestId.current
     setSessionError('')
     const outcome = await signUpWithUsernamePasswordService({ ...payload, client: supabase })
     if (currentRequest !== requestId.current) throw new Error('Your session changed. Sign in again.')
     const createdUser = outcome?.user || outcome
-    if (!deferSessionActivation) {
-      writeOfflineSession(createdUser?.id && createdUser?.storeId ? createdUser : null)
-      setUser(createdUser)
-    }
-    return {
-      user: createdUser,
-      recoveryCode: outcome?.recoveryCode || '',
-    }
+    writeOfflineSession(createdUser?.id && createdUser?.storeId ? createdUser : null)
+    setUser(createdUser)
+    return createdUser
   }, [])
 
-  const resetPassword = useCallback(async (payload) => {
-    return resetPasswordWithRecoveryCodeService({ ...payload, client: supabase })
+  const sendForgotPasswordCode = useCallback(async (payload) => {
+    return sendForgotPasswordCodeService(payload)
+  }, [])
+
+  const verifyForgotPasswordCode = useCallback(async (payload) => {
+    return verifyForgotPasswordCodeService(payload)
+  }, [])
+
+  const resetPasswordWithEmailCode = useCallback(async (payload) => {
+    return resetPasswordWithEmailCodeService(payload)
   }, [])
 
   const updateOfflineUserProfile = useCallback((updates = {}) => {
@@ -263,6 +261,7 @@ export function AuthProvider({ children }) {
       ...(typeof updates.firstName === 'string' ? { firstName: updates.firstName } : {}),
       ...(typeof updates.lastName === 'string' ? { lastName: updates.lastName } : {}),
       ...(typeof updates.username === 'string' ? { username: updates.username } : {}),
+      ...(typeof updates.email === 'string' ? { email: updates.email } : {}),
       ...(typeof updates.mobileNumber === 'string' ? { mobileNumber: updates.mobileNumber } : {}),
       ...(typeof updates.avatarPath === 'string' || updates.avatarPath === null ? { avatarPath: updates.avatarPath } : {}),
     }
@@ -308,9 +307,10 @@ export function AuthProvider({ children }) {
       loginWithPin: loginWithPassword,
       registerWithUsernamePassword,
       registerWithMobilePin: registerWithUsernamePassword,
-      activateUserSession,
-      resetPassword,
-      resetPin: resetPassword,
+      sendForgotPasswordCode,
+      verifyForgotPasswordCode,
+      resetPasswordWithEmailCode,
+      resetPassword: resetPasswordWithEmailCode,
       updateOfflineUserProfile,
       logout,
       getAccessToken,
@@ -323,8 +323,9 @@ export function AuthProvider({ children }) {
       refreshSession,
       loginWithPassword,
       registerWithUsernamePassword,
-      activateUserSession,
-      resetPassword,
+      sendForgotPasswordCode,
+      verifyForgotPasswordCode,
+      resetPasswordWithEmailCode,
       updateOfflineUserProfile,
       logout,
       getAccessToken,

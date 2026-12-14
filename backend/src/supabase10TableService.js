@@ -1,28 +1,24 @@
 import { pbkdf2Sync, randomUUID, timingSafeEqual } from 'node:crypto'
 import { fromDbPhMobile, normalizePhMobile, toDbPhMobile } from './utils/phMobile.js'
 import {
-  generateRecoveryCode,
   hashPasswordScrypt,
-  hashRecoveryCode,
+  isValidEmail,
   isValidPassword,
   isValidUsername,
-  normalizeRecoveryCode,
+  normalizeEmail,
   normalizeUsername,
   verifyPasswordScrypt,
-  verifyRecoveryCode,
 } from './utils/authCredentials.js'
 import { toBigIntId } from './supabaseClient.js'
 
 export {
-  generateRecoveryCode,
   hashPasswordScrypt,
-  hashRecoveryCode,
+  isValidEmail,
   isValidPassword,
   isValidUsername,
-  normalizeRecoveryCode,
+  normalizeEmail,
   normalizeUsername,
   verifyPasswordScrypt,
-  verifyRecoveryCode,
 }
 
 export const TEN_TABLES = Object.freeze([
@@ -117,7 +113,6 @@ export function sanitizeUserRow(row) {
   const {
     pin_hash_hex: _ignoredPin,
     password_hash: _ignoredPassword,
-    recovery_code_hash: _ignoredRecovery,
     ...rest
   } = row
   return {
@@ -126,6 +121,7 @@ export function sanitizeUserRow(row) {
     user_id: row.user_id,
     store_id: row.store_id,
     username: row.username ? String(row.username).trim().toLowerCase() : null,
+    email: row.email ? String(row.email).trim().toLowerCase() : null,
     mobile_number: fromDbPhMobile(row.mobile_number),
   }
 }

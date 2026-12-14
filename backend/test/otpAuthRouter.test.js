@@ -5,14 +5,13 @@ import { describe, test } from 'node:test'
 import express from 'express'
 import { createOtpAuthRouter } from '../src/routes/otpAuthRouter.js'
 import {
-  generateRecoveryCode,
   hashPasswordScrypt,
-  hashRecoveryCode,
+  isValidEmail,
   isValidPassword,
   isValidUsername,
+  normalizeEmail,
   normalizeUsername,
   verifyPasswordScrypt,
-  verifyRecoveryCode,
 } from '../src/utils/authCredentials.js'
 
 async function postJson(server, path, body) {
@@ -25,7 +24,7 @@ async function postJson(server, path, body) {
   return { status: res.status, body: text ? JSON.parse(text) : {} }
 }
 
-function createFakeAuthDb() {
+function createFakeAuthDb({ failStoreInsert = false } = {}) {
   const users = []
   const store = []
   const sync = []
@@ -48,6 +47,9 @@ function createFakeAuthDb() {
             return { data: row, error: null }
           }
           if (table === 'store') {
+            if (failStoreInsert) {
+              return { data: null, error: { code: 'STORE_FAIL', message: 'Store insert failed.' } }
+            }
             const row = { store_id: nextStoreId++, ...state.row }
             store.push(row)
             return { data: row, error: null }
@@ -62,6 +64,11 @@ function createFakeAuthDb() {
           return { data: matches[0] || null, error: null }
         }
         if (state.op === 'delete') {
+          for (let i = list.length - 1; i >= 0; i -= 1) {
+            if (state.filters.every((f) => String(list[i][f.col]) === String(f.val))) {
+              list.splice(i, 1)
+            }
+          }
           return { data: [], error: null }
         }
         const matches = list.filter((r) => state.filters.every((f) => String(r[f.col]) === String(f.val)))
@@ -83,13 +90,17 @@ function createFakeAuthDb() {
   }
 }
 
-describe('username/password auth validation, hashing & lockout router', () => {
-  test('validates usernames (3-12 alphanumeric) and combined letter+number passwords with scrypt hashing', () => {
+describe('username, email & password auth routes', () => {
+  test('validates usernames (3-12 alphanumeric), emails, and letter+number passwords with scrypt hashing', () => {
     assert.equal(normalizeUsername('  NanayNena1 '), 'nanaynena1')
     assert.equal(isValidUsername('ab'), false)
     assert.equal(isValidUsername('morethan12chr'), false)
     assert.equal(isValidUsername('bad_user!'), false)
     assert.equal(isValidUsername('user01'), true)
+
+    assert.equal(normalizeEmail('  Owner@Example.COM '), 'owner@example.com')
+    assert.equal(isValidEmail('invalid-email'), false)
+    assert.equal(isValidEmail('owner@example.com'), true)
 
     assert.equal(isValidPassword('abcdef'), false)
     assert.equal(isValidPassword('123456'), false)
@@ -100,17 +111,12 @@ describe('username/password auth validation, hashing & lockout router', () => {
     assert.match(hash, /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/)
     assert.equal(verifyPasswordScrypt('SariPass12', hash), true)
     assert.equal(verifyPasswordScrypt('WrongPass12', hash), false)
-
-    const code = generateRecoveryCode()
-    assert.match(code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
-    const codeHash = hashRecoveryCode(code)
-    assert.equal(verifyRecoveryCode(code.toLowerCase(), codeHash), true)
-    assert.equal(verifyRecoveryCode('ZZZZ-9999', codeHash), false)
   })
 
-  test('supports signup with recovery code, case-insensitive login, and recovery-code password reset', async () => {
+  test('supports email signup, username/email uniqueness 409s, rollback on store failure, and 3-step Gmail OTP reset', async () => {
     let nowMs = 1_700_000_000_000
     const dbClient = createFakeAuthDb()
+    const sentEmails = []
     const app = express()
     app.use(express.json())
     app.use('/api', createOtpAuthRouter({
@@ -118,13 +124,18 @@ describe('username/password auth validation, hashing & lockout router', () => {
       nodeEnv: 'development',
       otp: { tokenSecret: 'secret-for-test-signing-1234567890' },
       supabase: { issuer: 'https://grosari.local', audience: 'authenticated' },
-    }, { clock: () => nowMs, supabaseClient: dbClient }))
+    }, {
+      clock: () => nowMs,
+      supabaseClient: dbClient,
+      emailSender: async (msg) => { sentEmails.push(msg) },
+    }))
 
     const server = http.createServer(app).listen(0, '127.0.0.1')
     await once(server, 'listening')
     try {
       const badSignup = await postJson(server, '/api/auth/signup', {
         username: 'too_long_username_99',
+        email: 'not-an-email',
         password: 'onlyletters',
         firstName: 'Elena',
         lastName: 'Santos',
@@ -134,6 +145,7 @@ describe('username/password auth validation, hashing & lockout router', () => {
 
       const signup = await postJson(server, '/api/auth/signup', {
         username: 'ElenaStore1',
+        email: '  Elena.Santos@Gmail.COM ',
         password: 'PassWord12',
         firstName: 'Elena',
         lastName: 'Santos',
@@ -144,65 +156,139 @@ describe('username/password auth validation, hashing & lockout router', () => {
       })
       assert.equal(signup.status, 201)
       assert.equal(signup.body.user.username, 'elenastore1')
+      assert.equal(signup.body.user.email, 'elena.santos@gmail.com')
       assert.equal(signup.body.user.mobile_number, null)
       assert.equal(signup.body.user.password_hash, undefined)
-      assert.equal(signup.body.user.recovery_code_hash, undefined)
-      assert.match(signup.body.recoveryCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+      assert.equal(signup.body.recoveryCode, undefined)
       assert.ok(signup.body.token)
       assert.equal(dbClient.users[0].mobile_number, null)
       assert.match(dbClient.users[0].password_hash, /^scrypt\$/)
 
-      // Duplicate username (even with different casing) is rejected cleanly
-      const dup = await postJson(server, '/api/auth/signup', {
+      const dupUser = await postJson(server, '/api/auth/signup', {
         username: 'ELENASTORE1',
+        email: 'other@gmail.com',
         password: 'PassWord12',
         firstName: 'Elena',
         lastName: 'Santos',
         storeName: 'Duplicate',
       })
-      assert.equal(dup.status, 409)
+      assert.equal(dupUser.status, 409)
+      assert.equal(dupUser.body.error, 'USERNAME_TAKEN')
 
-      // Login works case-insensitively
+      const dupEmail = await postJson(server, '/api/auth/signup', {
+        username: 'otherowner2',
+        email: 'ELENA.SANTOS@GMAIL.COM',
+        password: 'PassWord12',
+        firstName: 'Elena',
+        lastName: 'Santos',
+        storeName: 'Duplicate Email',
+      })
+      assert.equal(dupEmail.status, 409)
+      assert.equal(dupEmail.body.error, 'EMAIL_TAKEN')
+
+      // Case-insensitive username login
       const loginOk = await postJson(server, '/api/auth/login', {
         username: '  ELENASTORE1 ',
         password: 'PassWord12',
       })
       assert.equal(loginOk.status, 200)
       assert.equal(loginOk.body.verified, true)
-      assert.equal(loginOk.body.user.username, 'elenastore1')
-      assert.equal(loginOk.body.store.store_name, 'Elena Sari Store')
+      assert.equal(loginOk.body.user.email, 'elena.santos@gmail.com')
 
-      // Invalid recovery code fails
-      const badReset = await postJson(server, '/api/auth/reset-password', {
-        username: 'elenastore1',
-        recoveryCode: 'AAAA-BBBB',
-        newPassword: 'NewPassword9',
+      // Step 1: Send verification code to email
+      const unknownEmail = await postJson(server, '/api/auth/forgot-password/send-code', {
+        email: 'nobody@example.com',
       })
-      assert.equal(badReset.status, 401)
+      assert.equal(unknownEmail.status, 404)
 
-      // Valid recovery code resets password and rotates replacement code
-      const resetOk = await postJson(server, '/api/auth/reset-password', {
-        username: 'ElenaStore1',
-        recoveryCode: signup.body.recoveryCode,
+      const sendOk = await postJson(server, '/api/auth/forgot-password/send-code', {
+        email: 'Elena.Santos@Gmail.com',
+      })
+      assert.equal(sendOk.status, 200)
+      assert.equal(sendOk.body.sent, true)
+      assert.equal(sentEmails.length, 1)
+      assert.match(sentEmails[0].code, /^\d{6}$/)
+
+      // 60-second resend cooldown enforced
+      const resendBlocked = await postJson(server, '/api/auth/forgot-password/send-code', {
+        email: 'elena.santos@gmail.com',
+      })
+      assert.equal(resendBlocked.status, 429)
+
+      // Step 2: Wrong code fails; valid code returns resetToken
+      const wrongCode = await postJson(server, '/api/auth/forgot-password/verify-code', {
+        email: 'elena.santos@gmail.com',
+        code: sentEmails[0].code === '000000' ? '111111' : '000000',
+      })
+      assert.equal(wrongCode.status, 401)
+      assert.equal(wrongCode.body.remainingAttempts, 4)
+
+      const verified = await postJson(server, '/api/auth/forgot-password/verify-code', {
+        email: 'elena.santos@gmail.com',
+        code: sentEmails[0].code,
+      })
+      assert.equal(verified.status, 200)
+      assert.equal(verified.body.verified, true)
+      assert.ok(verified.body.resetToken)
+
+      // Step 3: Reset password with verified token/code
+      const resetOk = await postJson(server, '/api/auth/forgot-password/reset', {
+        email: 'elena.santos@gmail.com',
+        code: sentEmails[0].code,
+        resetToken: verified.body.resetToken,
         newPassword: 'NewPassword9',
       })
       assert.equal(resetOk.status, 200)
-      assert.equal(resetOk.body.reset, true)
-      assert.match(resetOk.body.recoveryCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
-      assert.notEqual(resetOk.body.recoveryCode, signup.body.recoveryCode)
+      assert.equal(resetOk.body.ok, true)
 
-      // Old password no longer works; new password succeeds
-      const oldPwLogin = await postJson(server, '/api/auth/login', {
+      // Old password fails, new password works, and resetToken cannot be reused
+      assert.equal((await postJson(server, '/api/auth/login', {
         username: 'elenastore1',
         password: 'PassWord12',
-      })
-      assert.equal(oldPwLogin.status, 401)
+      })).status, 401)
 
-      const newPwLogin = await postJson(server, '/api/auth/login', {
+      assert.equal((await postJson(server, '/api/auth/login', {
         username: 'elenastore1',
         password: 'NewPassword9',
+      })).status, 200)
+
+      assert.equal((await postJson(server, '/api/auth/forgot-password/reset', {
+        email: 'elena.santos@gmail.com',
+        code: sentEmails[0].code,
+        resetToken: verified.body.resetToken,
+        newPassword: 'AnotherPass8',
+      })).status, 401)
+    } finally {
+      server.close()
+      await once(server, 'close')
+    }
+  })
+
+  test('rolls back half-created owner user when store creation fails during signup', async () => {
+    const dbClient = createFakeAuthDb({ failStoreInsert: true })
+    const app = express()
+    app.use(express.json())
+    app.use('/api', createOtpAuthRouter({
+      backendMode: 'supabase',
+      nodeEnv: 'production',
+      otp: { tokenSecret: 'p'.repeat(32) },
+    }, { supabaseClient: dbClient }))
+
+    const server = http.createServer(app).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const res = await postJson(server, '/api/auth/signup', {
+        username: 'ownerfail1',
+        email: 'ownerfail@gmail.com',
+        password: 'PassWord12',
+        firstName: 'Ana',
+        lastName: 'Reyes',
+        storeName: 'Broken Store',
       })
-      assert.equal(newPwLogin.status, 200)
+      assert.equal(res.status, 500)
+      assert.equal(res.body.error, 'STORE_CREATE_FAILED')
+      assert.equal(res.body.message, 'Store insert failed.')
+      assert.equal(dbClient.users.length, 0)
     } finally {
       server.close()
       await once(server, 'close')

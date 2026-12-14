@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
-  formatRecoveryCodeDisplay,
   formatUsernameHandle,
-  generateLocalRecoveryCode,
+  isValidEmail,
   isValidPassword,
   isValidUsername,
-  normalizeRecoveryCode,
+  normalizeEmail,
   normalizeUsername,
   sanitizeUsernameInput,
 } from './authCredentials'
@@ -23,19 +22,18 @@ describe('authCredentials validation', () => {
     expect(sanitizeUsernameInput('Elena_01!abcdef')).toBe('Elena01abcde')
   })
 
+  it('normalizes and validates email addresses', () => {
+    expect(normalizeEmail('  Owner@Grosari.PH  ')).toBe('owner@grosari.ph')
+    expect(isValidEmail('owner@grosari.ph')).toBe(true)
+    expect(isValidEmail('invalid-email')).toBe(false)
+    expect(isValidEmail('')).toBe(false)
+  })
+
   it('requires password with both letters and numbers and minimum 6 characters', () => {
     expect(isValidPassword('abc12')).toBe(false)
     expect(isValidPassword('abcdef')).toBe(false)
     expect(isValidPassword('123456')).toBe(false)
     expect(isValidPassword('Store1')).toBe(true)
     expect(isValidPassword('MyStore2026!')).toBe(true)
-  })
-
-  it('generates and normalizes 8-char recovery codes', () => {
-    const code = generateLocalRecoveryCode()
-    expect(code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
-    const normalized = normalizeRecoveryCode(code.toLowerCase())
-    expect(normalized).toHaveLength(8)
-    expect(formatRecoveryCodeDisplay(normalized)).toBe(code)
   })
 })

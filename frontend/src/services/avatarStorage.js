@@ -282,6 +282,7 @@ export function useUserProfile(user, client = supabase) {
   const [profile, setProfile] = useState({
     displayName: formatFullName(user),
     username: user?.username || '',
+    email: user?.email || '',
     mobileNumber: user?.mobileNumber || '',
     avatarPath: user?.avatarPath || null,
     avatarUrl: null,
@@ -294,6 +295,7 @@ export function useUserProfile(user, client = supabase) {
       setProfile({
         displayName: formatFullName(user),
         username: user?.username || '',
+        email: user?.email || '',
         mobileNumber: user?.mobileNumber || '',
         avatarPath: null,
         avatarUrl: null,
@@ -305,6 +307,7 @@ export function useUserProfile(user, client = supabase) {
 
     let nextDisplayName = formatFullName(user)
     let nextUsername = user.username || ''
+    let nextEmail = user.email || ''
     let nextMobile = user.mobileNumber || ''
     let nextAvatarPath = user.avatarPath || null
     let nextAvatarUrl = null
@@ -322,13 +325,14 @@ export function useUserProfile(user, client = supabase) {
       try {
         const { data, error } = await client
           .from('users')
-          .select('first_name, last_name, username, mobile_number, profile_picture')
+          .select('first_name, last_name, username, email, mobile_number, profile_picture')
           .eq('user_id', toDbId(user.id))
           .maybeSingle()
         if (!error && data) {
           const full = formatFullName({ firstName: data.first_name, lastName: data.last_name })
           if (full) nextDisplayName = full
           if (data.username) nextUsername = String(data.username).toLowerCase()
+          if (data.email) nextEmail = String(data.email).toLowerCase()
           if (data.mobile_number) {
             const digits = String(data.mobile_number)
             nextMobile = digits.startsWith('+') ? digits : `+${digits}`
@@ -354,13 +358,14 @@ export function useUserProfile(user, client = supabase) {
     setProfile({
       displayName: nextDisplayName,
       username: nextUsername,
+      email: nextEmail,
       mobileNumber: nextMobile,
       avatarPath: nextAvatarPath,
       avatarUrl: nextAvatarUrl,
       initials: getProfileInitials({
         displayName: nextDisplayName,
         username: nextUsername,
-        email: user.email,
+        email: nextEmail || user.email,
         mobileNumber: nextMobile,
         role: user.role,
       }),

@@ -61,8 +61,15 @@ export function createApp(runtimeConfig = config) {
   let hosted, checkHosted
   const hasHostedSupabaseCredentials = isValidPublishableKey(runtimeConfig.supabasePublishableKey)
     || isValidServiceRoleKey(runtimeConfig.supabaseServiceRoleKey)
+  const effectiveSessionSecret = runtimeConfig.otp?.tokenSecret || runtimeConfig.jwtSecret || randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '')
+  const effectiveConfig = (runtimeConfig.otp?.tokenSecret || runtimeConfig.jwtSecret)
+    ? runtimeConfig
+    : {
+      ...runtimeConfig,
+      otp: { ...(runtimeConfig.otp || {}), tokenSecret: effectiveSessionSecret },
+    }
   if (runtimeConfig.backendMode === 'supabase' && ['production', 'development'].includes(runtimeConfig.nodeEnv) && hasHostedSupabaseCredentials) {
-    hosted = bootstrapSupabaseProduction(runtimeConfig, { mysqlPool })
+    hosted = bootstrapSupabaseProduction(effectiveConfig, { mysqlPool })
     diagnosticRouter = hosted.diagnosticRouter
     checkHosted = runtimeConfig.readinessCheck || createSupabaseReadiness(runtimeConfig)
   } else if (runtimeConfig.backendMode === 'supabase' && runtimeConfig.readinessCheck) {
@@ -202,7 +209,7 @@ export function createApp(runtimeConfig = config) {
     }))
     app.use('/api', createScannerRouter({ ...hosted, readCache }))
   }
-  app.use('/api', createOtpAuthRouter(runtimeConfig, { mysqlPool }))
+  app.use('/api', createOtpAuthRouter(effectiveConfig, { mysqlPool }))
   app.use('/api/auth', (_request, response) => response.status(503).json({
     message: 'Legacy email/password authentication routes are unavailable and disabled. Use a username and password.',
   }))

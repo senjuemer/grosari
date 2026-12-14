@@ -1,10 +1,8 @@
-import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto'
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 
 export const USERNAME_REGEX = /^[a-zA-Z0-9]{3,12}$/
+export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d!@#$%^&*()_+\-=.]{6,64}$/
-
-// Unambiguous alphanumeric alphabet (excludes 0/O, 1/I/L for legible backup entry)
-const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 /**
  * Normalizes a username by trimming whitespace and lowercasing so login lookups
@@ -18,6 +16,20 @@ export function normalizeUsername(input) {
 
 export function isValidUsername(input) {
   return USERNAME_REGEX.test(String(input ?? '').trim())
+}
+
+/**
+ * Normalizes an email address by trimming whitespace and lowercasing.
+ * Returns `null` if invalid.
+ */
+export function normalizeEmail(input) {
+  const raw = String(input ?? '').trim().toLowerCase()
+  if (!raw || raw.length > 254 || !EMAIL_REGEX.test(raw)) return null
+  return raw
+}
+
+export function isValidEmail(input) {
+  return normalizeEmail(input) !== null
 }
 
 export function isValidPassword(password) {
@@ -35,8 +47,8 @@ export function hashPasswordScrypt(secret) {
 }
 
 /**
- * Verifies a plaintext password against a stored `scrypt$salt$key` hash
- * using constant-time buffer comparison (`crypto.timingSafeEqual`).
+ * Verifies a plaintext password or OTP code against a stored `scrypt$salt$key`
+ * hash using constant-time buffer comparison (`crypto.timingSafeEqual`).
  */
 export function verifyPasswordScrypt(secret, storedHash) {
   const raw = String(storedHash || '').trim()
@@ -53,36 +65,4 @@ export function verifyPasswordScrypt(secret, storedHash) {
   } catch {
     return false
   }
-}
-
-/**
- * Generates an 8-character alphanumeric recovery code formatted as `XXXX-XXXX`.
- */
-export function generateRecoveryCode() {
-  let chars = ''
-  for (let i = 0; i < 8; i += 1) {
-    chars += RECOVERY_ALPHABET[randomInt(0, RECOVERY_ALPHABET.length)]
-  }
-  return `${chars.slice(0, 4)}-${chars.slice(4)}`
-}
-
-/**
- * Strips whitespace and hyphens and uppercases a user-entered recovery code.
- * Returns `null` if it is not 8 alphanumeric characters.
- */
-export function normalizeRecoveryCode(input) {
-  const compact = String(input ?? '').replace(/[\s-]+/g, '').toUpperCase()
-  return /^[A-Z0-9]{8}$/.test(compact) ? compact : null
-}
-
-export function hashRecoveryCode(code) {
-  const normalized = normalizeRecoveryCode(code)
-  if (!normalized) throw new TypeError('A valid 8-character recovery code is required.')
-  return hashPasswordScrypt(normalized)
-}
-
-export function verifyRecoveryCode(code, storedHash) {
-  const normalized = normalizeRecoveryCode(code)
-  if (!normalized) return false
-  return verifyPasswordScrypt(normalized, storedHash)
 }

@@ -19,6 +19,7 @@ export default function Login() {
   const [usernameInput, setUsernameInput] = useState(() => initialLockout?.username || '')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [statusMessage, setStatusMessage] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [lockout, setLockout] = useState(() =>
@@ -116,6 +117,7 @@ export default function Login() {
     event.preventDefault()
     if (isLocked) return
     setError('')
+    setStatusMessage('')
     setSubmitting(true)
     try {
       const targetUsername = normalizeUsername(usernameInput)
@@ -125,7 +127,11 @@ export default function Login() {
       if (!password) {
         throw new Error('Enter your password.')
       }
-      const signedInUser = await loginWithPassword({ username: targetUsername, password })
+      const signedInUser = await loginWithPassword({
+        username: targetUsername,
+        password,
+        onStatusChange: (msg) => setStatusMessage(msg),
+      })
       setLockout(null)
       const destination = signedInUser.needsStoreSelection
         ? '/stores'
@@ -137,6 +143,7 @@ export default function Login() {
         { replace: true },
       )
     } catch (requestError) {
+      setStatusMessage('')
       if (requestError?.locked && requestError?.lockedUntil) {
         const targetUsername = normalizedUsername || normalizeUsername(usernameInput)
         setPassword('')
@@ -210,6 +217,12 @@ export default function Login() {
             </div>
           )}
 
+          {statusMessage && !error && !isLocked && (
+            <div role="status" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">
+              {statusMessage}
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="space-y-4 sm:space-y-5">
             {isLocked ? (
               <div
@@ -240,6 +253,7 @@ export default function Login() {
                   maxLength={12}
                   autoCapitalize="none"
                   autoCorrect="off"
+                  spellCheck={false}
                   autoComplete="username"
                   value={usernameInput}
                   onChange={(e) => {
@@ -247,7 +261,7 @@ export default function Login() {
                     setError('')
                   }}
                   placeholder="Enter your username"
-                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-3 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-3 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
                 />
               </span>
             </label>
@@ -267,7 +281,7 @@ export default function Login() {
                   disabled={submitting || isLocked}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password"
-                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 disabled:bg-slate-100"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 disabled:bg-slate-100 sm:text-sm"
                 />
                 <button
                   type="button"
@@ -291,7 +305,7 @@ export default function Login() {
 
           <div className="mt-4 text-center sm:mt-5">
             <Link to="/forgot-password" className="inline-flex min-h-11 items-center justify-center px-2 text-sm font-semibold text-sari-700 hover:text-sari-800">
-              Forgot password? Reset with recovery code
+              Forgot password? Verify with email code
             </Link>
           </div>
 

@@ -2,9 +2,8 @@ import { db } from '../database/localDb'
 import { createSecureUuid } from '../database/localScope'
 import { isLocalOnlyMode, supabase } from './supabase'
 import {
-  generateLocalRecoveryCode,
   isValidPassword,
-  normalizeRecoveryCode,
+  normalizeEmail,
   normalizeUsername,
 } from '../utils/authCredentials'
 import { buildFullName, formatFullName, normalizeNamePart } from '../utils/name'
@@ -12,6 +11,8 @@ import { buildFullName, formatFullName, normalizeNamePart } from '../utils/name'
 export const LOCKOUT_MAX_ATTEMPTS = 5
 export const LOCKOUT_DURATION_MS = 3 * 60_000
 const PBKDF2_ITERATIONS = 100_000
+const AUTH_REQUEST_TIMEOUT_MS = 60_000
+const COLD_START_HINT_DELAY_MS = 3500
 const AUTH_DEVICE_ID_KEY = 'grosari:auth-device-id:v1'
 const LOGIN_LOCKOUT_PREFIX = 'grosari:login-lockout:v1:'
 const ACTIVE_LOGIN_LOCKOUT_KEY = 'grosari:active-login-lockout:v1'
@@ -52,6 +53,58 @@ function getApiBaseUrl() {
   return String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
 }
 
+function createRequestSignal(timeoutMs = AUTH_REQUEST_TIMEOUT_MS) {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(timeoutMs)
+  }
+  return undefined
+}
+
+async function parseErrorMessage(response, fallbackMessage) {
+  const data = await response.json().catch(() => ({}))
+  const explicit = data?.message || data?.error?.message
+  return {
+    data,
+    message: typeof explicit === 'string' && explicit.trim() ? explicit.trim() : fallbackMessage,
+  }
+}
+
+/**
+ * Executes an auth request with a 60s timeout and a cold-start warm-up retry
+ * (`GET /api/health`) so mobile and desktop signups/logins recover seamlessly
+ * when Render wakes up from idle sleep.
+ */
+async function authFetchWithColdStartWakeup(path, init = {}, { fetchImpl = globalThis.fetch, onStatusChange = null } = {}) {
+  const url = `${getApiBaseUrl()}${path}`
+  let hintTimer = null
+  if (typeof onStatusChange === 'function' && import.meta.env?.MODE !== 'test') {
+    hintTimer = setTimeout(() => {
+      onStatusChange('Connecting to server... this may take up to 50s on first load')
+    }, COLD_START_HINT_DELAY_MS)
+  }
+
+  try {
+    try {
+      return await fetchImpl(url, {
+        ...init,
+        signal: init.signal || createRequestSignal(AUTH_REQUEST_TIMEOUT_MS),
+      })
+    } catch {
+      onStatusChange?.('Connecting to server... this may take up to 50s on first load')
+      await fetchImpl(`${getApiBaseUrl()}/api/health`, {
+        method: 'GET',
+        signal: createRequestSignal(55_000),
+      }).catch(() => null)
+      return await fetchImpl(url, {
+        ...init,
+        signal: init.signal || createRequestSignal(AUTH_REQUEST_TIMEOUT_MS),
+      })
+    }
+  } finally {
+    if (hintTimer) clearTimeout(hintTimer)
+  }
+}
+
 function mapBackendUserProfile(userRow, storeRow = null) {
   if (!userRow) return null
   const firstName = normalizeNamePart(userRow.first_name)
@@ -60,9 +113,11 @@ function mapBackendUserProfile(userRow, storeRow = null) {
   const storeId = userRow.store_id != null ? String(userRow.store_id) : null
   const storeName = storeRow?.store_name || 'Grosari Store'
   const username = normalizeUsername(userRow.username) || (userRow.username ? String(userRow.username).trim().toLowerCase() : '')
+  const email = normalizeEmail(userRow.email) || (userRow.email ? String(userRow.email).trim().toLowerCase() : '')
   return {
     id: String(userRow.user_id ?? userRow.id),
     username,
+    email,
     firstName,
     lastName,
     displayName: formatFullName({ firstName, lastName }),
@@ -328,7 +383,7 @@ function constantTimeEqualHex(a, b) {
  */
 export async function derivePasswordVerifier(secret, existingSaltHex = null) {
   const rawSecret = String(secret ?? '')
-  if (!rawSecret) throw new Error('Password or recovery secret is required.')
+  if (!rawSecret) throw new Error('Password secret is required.')
   const cryptoObj = getWebCrypto()
   const saltBytes = existingSaltHex
     ? hexToBytes(existingSaltHex)
@@ -380,11 +435,12 @@ export async function verifyPasswordVerifier(secret, stored) {
 
 export async function saveOfflineUserCredential({
   username,
+  email = '',
   password,
-  recoveryCode = null,
   userProfile,
 }) {
   const normalized = normalizeUsername(username)
+  const normalizedEmail = email ? normalizeEmail(email) : (normalizeEmail(userProfile?.email) || '')
   if (!normalized) throw new Error('Username must be 3 to 12 English letters and numbers only.')
   if (!isValidPassword(password)) {
     throw new Error('Password must be at least 6 characters and combine letters and numbers.')
@@ -394,13 +450,11 @@ export async function saveOfflineUserCredential({
   }
 
   const verifier = await derivePasswordVerifier(password)
-  const cleanRecovery = recoveryCode ? normalizeRecoveryCode(recoveryCode) : null
-  const recoveryVerifier = cleanRecovery ? await derivePasswordVerifier(cleanRecovery) : null
   const nowIso = new Date().toISOString()
 
-  const existing = await db.localUserAuth.get(normalized).catch(() => null)
   await db.localUserAuth.put({
     username: normalized,
+    ...(normalizedEmail ? { email: normalizedEmail } : {}),
     userId: userProfile.id,
     storeId: userProfile.storeId,
     storeName: userProfile.storeName || 'Grosari Store',
@@ -415,7 +469,6 @@ export async function saveOfflineUserCredential({
     saltHex: verifier.saltHex,
     hashHex: verifier.hashHex,
     iterations: verifier.iterations,
-    recoveryCodeHash: recoveryVerifier?.encoded || existing?.recoveryCodeHash || null,
     failedAttempts: 0,
     lockedUntil: 0,
     updatedAt: nowIso,
@@ -428,6 +481,7 @@ export async function updateLocalOwnerProfile({
   lastName,
   displayName,
   username,
+  email,
 } = {}) {
   if (!user?.offlineAuthenticated && !user?.apiAuthenticated) {
     throw new Error('An active store owner session is required.')
@@ -446,6 +500,10 @@ export async function updateLocalOwnerProfile({
   if (username !== undefined && !nextUsername) {
     throw new Error('Username must be 3 to 12 English letters and numbers only.')
   }
+  const nextEmail = email !== undefined ? normalizeEmail(email) : (normalizeEmail(user.email) || '')
+  if (email !== undefined && email && !nextEmail) {
+    throw new Error('Enter a valid email address.')
+  }
 
   const currentKey = normalizeUsername(user.username)
   const current = currentKey ? await db.localUserAuth.get(currentKey).catch(() => null) : null
@@ -454,6 +512,7 @@ export async function updateLocalOwnerProfile({
     const updated = {
       ...current,
       username: nextUsername || current.username,
+      ...(nextEmail ? { email: nextEmail } : {}),
       displayName: cleanName,
       firstName: hasNameParts ? cleanFirstName : current.firstName,
       lastName: hasNameParts ? cleanLastName : current.lastName,
@@ -489,6 +548,7 @@ export async function updateLocalOwnerProfile({
   return {
     id: user.id,
     username: nextUsername || user.username || '',
+    email: nextEmail || user.email || '',
     displayName: cleanName,
     firstName: hasNameParts ? cleanFirstName : (user.firstName || ''),
     lastName: hasNameParts ? cleanLastName : (user.lastName || ''),
@@ -641,6 +701,7 @@ export async function verifyOfflinePasswordLogin({
   return {
     id: record.userId,
     username: normalized,
+    email: record.email || '',
     firstName: normalizeNamePart(record.firstName),
     lastName: normalizeNamePart(record.lastName),
     displayName,
@@ -670,11 +731,14 @@ export async function signUpWithUsernamePassword({
   lastName,
   ownerFullName,
   username,
+  email,
   password,
   client = supabase,
   fetchImpl = globalThis.fetch,
+  onStatusChange = null,
 } = {}) {
   const cleanUsername = normalizeUsername(username)
+  const cleanEmail = normalizeEmail(email)
   const cleanStoreName = normalizeNamePart(storeName)
   const cleanFirstName = normalizeNamePart(firstName)
   const cleanLastName = normalizeNamePart(lastName)
@@ -692,43 +756,59 @@ export async function signUpWithUsernamePassword({
     throw new Error('Owner first and last names are required.')
   }
   if (!cleanUsername) throw new Error('Username must be 3 to 12 English letters and numbers only.')
+  if (!cleanEmail) throw new Error('Enter a valid email address.')
   if (!isValidPassword(password)) {
-    throw new Error('Password must be at least 6 characters and include both letters and numbers.')
+    throw new Error('Password must be at least 6 characters and combine letters and numbers.')
   }
 
   if (!isLocalOnlyMode()) {
-    const response = await fetchImpl(`${getApiBaseUrl()}/api/auth/signup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        storeName: cleanStoreName,
-        businessType: cleanType,
-        address: String(address || '').trim().slice(0, 500),
-        receiptMessage: String(receiptMessage || 'Maraming salamat po!').trim().slice(0, 300),
-        firstName: cleanFirstName || cleanOwnerName.split(/\s+/)[0] || cleanOwnerName,
-        lastName: cleanLastName || cleanOwnerName.split(/\s+/).slice(1).join(' ') || cleanOwnerName,
-        username: cleanUsername,
-        password,
-      }),
-    })
+    let response
+    try {
+      response = await authFetchWithColdStartWakeup(
+        '/api/auth/signup',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            storeName: cleanStoreName,
+            businessType: cleanType,
+            address: String(address || '').trim().slice(0, 500),
+            receiptMessage: String(receiptMessage || 'Maraming salamat po!').trim().slice(0, 300),
+            firstName: cleanFirstName || cleanOwnerName.split(/\s+/)[0] || cleanOwnerName,
+            lastName: cleanLastName || cleanOwnerName.split(/\s+/).slice(1).join(' ') || cleanOwnerName,
+            username: cleanUsername,
+            email: cleanEmail,
+            password,
+          }),
+        },
+        { fetchImpl, onStatusChange },
+      )
+    } catch (networkErr) {
+      throw new Error(networkErr?.message || 'Unable to reach registration server. Check your connection and try again.')
+    }
+
+    if (!response.ok) {
+      const { message } = await parseErrorMessage(response, `Registration failed (${response.status}).`)
+      throw new Error(message)
+    }
+
     const data = await response.json().catch(() => ({}))
-    if (!response.ok || !data?.user) {
-      throw new Error(data.message || 'Could not complete registration. Please try again.')
+    if (!data?.user) {
+      throw new Error(data?.message || 'Server returned an incomplete registration response.')
     }
     const token = data.token || data.session?.access_token || null
     if (token) setApiSessionToken(token)
-    const profile = mapBackendUserProfile(data.user, data.store)
+    const profile = mapBackendUserProfile({ ...data.user, email: data.user.email || cleanEmail }, data.store)
     await saveOfflineUserCredential({
       username: cleanUsername,
+      email: cleanEmail,
       password,
-      recoveryCode: data.recoveryCode || null,
       userProfile: profile,
     }).catch(() => {})
     return {
       user: profile,
       store: data.store || null,
       token,
-      recoveryCode: data.recoveryCode || '',
     }
   }
 
@@ -739,13 +819,12 @@ export async function signUpWithUsernamePassword({
   const localUserId = createSecureUuid()
   const localStoreId = createSecureUuid()
   const nowIso = new Date().toISOString()
-  const recoveryCode = generateLocalRecoveryCode()
   const passwordVerifier = await derivePasswordVerifier(password)
-  const recoveryVerifier = await derivePasswordVerifier(normalizeRecoveryCode(recoveryCode))
 
   const profile = {
     id: localUserId,
     username: cleanUsername,
+    email: cleanEmail,
     displayName: cleanOwnerName,
     ...(cleanFirstName && cleanLastName ? { firstName: cleanFirstName, lastName: cleanLastName } : {}),
     storeId: localStoreId,
@@ -760,10 +839,15 @@ export async function signUpWithUsernamePassword({
   try {
     await db.transaction('rw', db.localUserAuth, db.storeProfiles, async () => {
       if (await db.localUserAuth.get(cleanUsername)) {
-        throw new Error('An account with this username already exists on this device.')
+        throw new Error('Username is already taken.')
+      }
+      const existingByEmail = await db.localUserAuth.where('email').equals(cleanEmail).first().catch(() => null)
+      if (existingByEmail) {
+        throw new Error('Email address is already registered.')
       }
       await db.localUserAuth.add({
         username: cleanUsername,
+        email: cleanEmail,
         userId: localUserId,
         storeId: localStoreId,
         storeName: cleanStoreName,
@@ -776,7 +860,6 @@ export async function signUpWithUsernamePassword({
         saltHex: passwordVerifier.saltHex,
         hashHex: passwordVerifier.hashHex,
         iterations: passwordVerifier.iterations,
-        recoveryCodeHash: recoveryVerifier.encoded,
         failedAttempts: 0,
         lockedUntil: 0,
         updatedAt: nowIso,
@@ -800,15 +883,12 @@ export async function signUpWithUsernamePassword({
     })
   } catch (error) {
     if (error.name === 'ConstraintError') {
-      throw new Error('An account with this username already exists on this device.')
+      throw new Error('Username is already taken.')
     }
     throw error
   }
 
-  return {
-    user: profile,
-    recoveryCode,
-  }
+  return { user: profile }
 }
 
 export const signUpWithMobilePin = signUpWithUsernamePassword
@@ -819,6 +899,7 @@ export async function loginWithUsernamePassword({
   deviceId = getAuthDeviceId(),
   now = Date.now(),
   fetchImpl = globalThis.fetch,
+  onStatusChange = null,
 } = {}) {
   const normalized = normalizeUsername(username)
   if (!normalized) throw new Error('Enter a valid username (3 to 12 English letters and numbers).')
@@ -832,11 +913,15 @@ export async function loginWithUsernamePassword({
   if (!isLocalOnlyMode() && typeof fetchImpl === 'function' && !shouldSkipDefaultTestFetch(fetchImpl)) {
     let response = null
     try {
-      response = await fetchImpl(`${getApiBaseUrl()}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: normalized, password, deviceId }),
-      })
+      response = await authFetchWithColdStartWakeup(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: normalized, password, deviceId }),
+        },
+        { fetchImpl, onStatusChange },
+      )
     } catch {
       response = null
     }
@@ -848,7 +933,12 @@ export async function loginWithUsernamePassword({
         const token = data.token || data.session?.access_token || null
         if (token) setApiSessionToken(token)
         const profile = mapBackendUserProfile(data.user, data.store)
-        await saveOfflineUserCredential({ username: normalized, password, userProfile: profile }).catch(() => {})
+        await saveOfflineUserCredential({
+          username: normalized,
+          email: profile.email || '',
+          password,
+          userProfile: profile,
+        }).catch(() => {})
         return { mode: 'supabase', user: profile, token, username: normalized }
       }
       if (response.status === 429 || data?.locked) {
@@ -877,83 +967,126 @@ export async function loginWithUsernamePassword({
 
 export const loginWithMobilePin = loginWithUsernamePassword
 
-export async function resetPasswordWithRecoveryCode({
-  username,
-  recoveryCode,
+// Step 1 of 3: Request 6-digit password reset verification code sent via Gmail
+export async function sendForgotPasswordCode({
+  email,
+  fetchImpl = globalThis.fetch,
+  onStatusChange = null,
+} = {}) {
+  const cleanEmail = normalizeEmail(email)
+  if (!cleanEmail) throw new Error('Enter a valid email address.')
+
+  if (isLocalOnlyMode()) {
+    const existing = await db.localUserAuth.where('email').equals(cleanEmail).first().catch(() => null)
+    if (!existing) throw new Error('No account found with that email address.')
+    throw new Error('Email verification reset requires internet access when online.')
+  }
+
+  const response = await authFetchWithColdStartWakeup(
+    '/api/auth/forgot-password/send-code',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail }),
+    },
+    { fetchImpl, onStatusChange },
+  )
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw Object.assign(new Error(data?.message || 'Unable to send verification code.'), {
+      retryAfterSeconds: data?.retryAfterSeconds,
+    })
+  }
+  return {
+    sent: true,
+    email: data.email || cleanEmail,
+    cooldownSeconds: Number(data.cooldownSeconds || 60),
+    expiresInSeconds: Number(data.expiresInSeconds || 600),
+  }
+}
+
+// Step 2 of 3: Verify the 6-digit email verification code
+export async function verifyForgotPasswordCode({
+  email,
+  code,
+  fetchImpl = globalThis.fetch,
+  onStatusChange = null,
+} = {}) {
+  const cleanEmail = normalizeEmail(email)
+  const cleanCode = String(code ?? '').trim()
+  if (!cleanEmail) throw new Error('Enter a valid email address.')
+  if (!/^\d{6}$/.test(cleanCode)) throw new Error('Enter the 6-digit verification code sent to your email.')
+
+  const response = await authFetchWithColdStartWakeup(
+    '/api/auth/forgot-password/verify-code',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, code: cleanCode }),
+    },
+    { fetchImpl, onStatusChange },
+  )
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok || !data?.verified || !data?.resetToken) {
+    throw new Error(data?.message || 'Invalid verification code.')
+  }
+  return {
+    verified: true,
+    email: data.email || cleanEmail,
+    resetToken: data.resetToken,
+  }
+}
+
+// Step 3 of 3: Reset password after code verification
+export async function resetPasswordWithEmailCode({
+  email,
+  code,
+  resetToken,
   newPassword,
   deviceId = getAuthDeviceId(),
   fetchImpl = globalThis.fetch,
+  onStatusChange = null,
 } = {}) {
-  const normalized = normalizeUsername(username)
-  const cleanCode = normalizeRecoveryCode(recoveryCode)
-  if (!normalized) throw new Error('Enter a valid username (3 to 12 English letters and numbers).')
-  if (!cleanCode) throw new Error('Enter your 8-character recovery code.')
+  const cleanEmail = normalizeEmail(email)
+  const cleanCode = String(code ?? '').trim()
+  if (!cleanEmail) throw new Error('Enter a valid email address.')
   if (!isValidPassword(newPassword)) {
     throw new Error('New password must be at least 6 characters and combine letters and numbers.')
   }
 
-  if (!isLocalOnlyMode()) {
-    const response = await fetchImpl(`${getApiBaseUrl()}/api/auth/reset-password`, {
+  const response = await authFetchWithColdStartWakeup(
+    '/api/auth/forgot-password/reset',
+    {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: normalized, recoveryCode: cleanCode, newPassword, deviceId }),
-    })
-    const data = await response.json().catch(() => ({}))
-    if (!response.ok || !data?.reset) {
-      throw new Error(data.message || 'Could not reset password.')
-    }
-    clearStoredLockout(normalized, deviceId)
-    const cached = await db.localUserAuth.get(normalized).catch(() => null)
-    if (cached) {
-      const passwordVerifier = await derivePasswordVerifier(newPassword)
-      const nextRecoveryVerifier = data.recoveryCode
-        ? await derivePasswordVerifier(normalizeRecoveryCode(data.recoveryCode))
-        : null
-      await db.localUserAuth.update(normalized, {
-        passwordHash: passwordVerifier.encoded,
-        saltHex: passwordVerifier.saltHex,
-        hashHex: passwordVerifier.hashHex,
-        iterations: passwordVerifier.iterations,
-        ...(nextRecoveryVerifier ? { recoveryCodeHash: nextRecoveryVerifier.encoded } : {}),
-        failedAttempts: 0,
-        lockedUntil: 0,
-        updatedAt: new Date().toISOString(),
-      }).catch(() => {})
-    }
-    return {
-      reset: true,
-      username: normalized,
-      recoveryCode: data.recoveryCode || '',
-    }
+      body: JSON.stringify({
+        email: cleanEmail,
+        code: cleanCode,
+        resetToken: String(resetToken || ''),
+        newPassword,
+      }),
+    },
+    { fetchImpl, onStatusChange },
+  )
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.message || 'Could not update password.')
   }
 
-  const existing = await db.localUserAuth.get(normalized)
-  if (!existing) {
-    throw new Error('No account found for this username on this device.')
+  const cached = await db.localUserAuth.where('email').equals(cleanEmail).first().catch(() => null)
+  if (cached) {
+    clearStoredLockout(cached.username, deviceId)
+    const passwordVerifier = await derivePasswordVerifier(newPassword)
+    await db.localUserAuth.update(cached.username, {
+      passwordHash: passwordVerifier.encoded,
+      saltHex: passwordVerifier.saltHex,
+      hashHex: passwordVerifier.hashHex,
+      iterations: passwordVerifier.iterations,
+      failedAttempts: 0,
+      lockedUntil: 0,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {})
   }
-  const codeMatches = await verifyPasswordVerifier(cleanCode, existing.recoveryCodeHash)
-  if (!codeMatches) {
-    throw new Error('Invalid recovery code.')
-  }
-  const nextRecoveryCode = generateLocalRecoveryCode()
-  const passwordVerifier = await derivePasswordVerifier(newPassword)
-  const nextRecoveryVerifier = await derivePasswordVerifier(normalizeRecoveryCode(nextRecoveryCode))
-  clearStoredLockout(normalized, deviceId)
-  await db.localUserAuth.update(normalized, {
-    passwordHash: passwordVerifier.encoded,
-    saltHex: passwordVerifier.saltHex,
-    hashHex: passwordVerifier.hashHex,
-    iterations: passwordVerifier.iterations,
-    recoveryCodeHash: nextRecoveryVerifier.encoded,
-    failedAttempts: 0,
-    lockedUntil: 0,
-    updatedAt: new Date().toISOString(),
-  })
-  return {
-    reset: true,
-    username: normalized,
-    recoveryCode: nextRecoveryCode,
-  }
+
+  return { ok: true, reset: true, email: cleanEmail }
 }
-
-export const resetPinWithOtp = resetPasswordWithRecoveryCode

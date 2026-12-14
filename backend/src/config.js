@@ -50,12 +50,22 @@ export function readBackendConfig(environment = process.env) {
   if (!['console', 'smtp'].includes(resetEmailMode)) throw new Error('RESET_EMAIL_MODE must be "console" or "smtp".')
   if (backendMode === 'mysql' && nodeEnv === 'production' && resetEmailMode !== 'smtp') throw new Error('Use RESET_EMAIL_MODE=smtp in production.')
 
+  const smtpUser = String(environment.SMTP_USER || '').trim()
+  const smtpPassRaw = environment.SMTP_PASS ?? environment.SMTP_PASSWORD ?? ''
+  const smtpPass = String(smtpPassRaw).replace(/\s+/g, '')
+  const smtpPortRaw = Number(environment.SMTP_PORT || 465)
+  const smtpPort = Number.isInteger(smtpPortRaw) && smtpPortRaw > 0 && smtpPortRaw <= 65535 ? smtpPortRaw : 465
+  const smtpSecure = environment.SMTP_SECURE !== undefined
+    ? String(environment.SMTP_SECURE).trim().toLowerCase() !== 'false'
+    : smtpPort === 465
   const smtp = {
-    host: environment.SMTP_HOST,
-    port: Number(environment.SMTP_PORT || 587),
-    user: environment.SMTP_USER,
-    password: environment.SMTP_PASSWORD,
-    from: environment.SMTP_FROM,
+    host: String(environment.SMTP_HOST || '').trim(),
+    port: smtpPort,
+    secure: smtpSecure,
+    user: smtpUser,
+    pass: smtpPass,
+    password: smtpPass,
+    from: String(environment.SMTP_FROM || '').trim() || (smtpUser ? `Grosari POS <${smtpUser}>` : ''),
   }
   if (backendMode === 'mysql' && resetEmailMode === 'smtp' && (!smtp.host || !smtp.from)) throw new Error('SMTP_HOST and SMTP_FROM are required when RESET_EMAIL_MODE=smtp.')
   if (backendMode === 'mysql' && resetEmailMode === 'smtp' && ((smtp.user && !smtp.password) || (!smtp.user && smtp.password))) throw new Error('Set both SMTP_USER and SMTP_PASSWORD, or leave both empty.')
