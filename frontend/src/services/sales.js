@@ -3,6 +3,7 @@ import { createSecureUuid, getLocalScope } from '../database/localScope'
 import { calculateDiscount } from '../utils/currency'
 import { lineSubtotal } from '../utils/units'
 import { DUPLICATE_GCASH_REFERENCE_MESSAGE, normalizeGcashReference } from './cloudLedgers'
+import { emitLocalMutation } from './expressSyncClient'
 import { supabase } from './supabase'
 
 function decimalMilli(value, label, { positive = false, allowZero = true } = {}) {
@@ -222,7 +223,9 @@ export async function finalizeSale({
       : {}),
     items,
   }
-  return completeLocalSale(transaction, deductions, user, {
+  const completed = await completeLocalSale(transaction, deductions, user, {
     clearActiveCart: !preserveActiveCart,
   })
+  emitLocalMutation('sale')
+  return completed
 }

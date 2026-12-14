@@ -7,6 +7,11 @@ import { createHostedSyncAdapter } from './hostedSyncAdapter'
 import { createSyncEngine } from './syncEngine'
 import { supabase } from './supabase'
 import { getApiSessionToken } from './mobilePinAuth'
+import {
+  createExpressSyncClient,
+  shouldUseExpressSyncClient,
+  triggerBackendDualDbSync,
+} from './expressSyncClient'
 import { resolveProductImageFromStorage, uploadProductImageToStorage } from '../utils/productImage'
 import { notifySyncIssue, notifySyncRestored, notifySyncSuccess } from './notifications'
 import { describeSyncError } from './syncStatus'
@@ -192,7 +197,10 @@ export const syncService = Object.freeze({
       const executeAttempt = async (forceReRegister = false) => {
         activePhase = 'device'
         emitProgress('device', 'Checking terminal and authorization…')
-        const device = await ensureRegisteredStoreDevice({ user, client, allowHosted: true, forceReRegister })
+        const syncClient = shouldUseExpressSyncClient(client, supabase)
+          ? createExpressSyncClient({ user })
+          : client
+        const device = await ensureRegisteredStoreDevice({ user, client: syncClient, allowHosted: true, forceReRegister })
         if (manual) {
           await db.transaction('rw', db.pendingSync, async () => {
             const rows = await db.pendingSync.where('scopeKey').equals(scope.scopeKey).toArray()
@@ -205,15 +213,15 @@ export const syncService = Object.freeze({
         }
         const rawAdapter = createHostedSyncAdapter({
           enabled: true,
-          clientFactory: async () => client,
+          clientFactory: async () => syncClient,
           getSession: async () => {
-            if (typeof client.auth?.getSession === 'function') {
-              const { data } = await client.auth.getSession()
-              if (data?.session?.access_token && data.session.user?.id === scope.userId) {
+            if (typeof syncClient.auth?.getSession === 'function') {
+              const { data } = await syncClient.auth.getSession()
+              if (data?.session?.access_token && String(data.session.user?.id) === String(scope.userId)) {
                 return { userId: scope.userId, accessToken: data.session.access_token }
               }
             }
-            const { data: userData } = await client.auth.getUser()
+            const { data: userData } = await syncClient.auth.getUser()
             if (userData?.user?.id != null && String(userData.user.id) === String(scope.userId)) {
               return { userId: scope.userId, accessToken: 'authenticated-session' }
             }
@@ -229,7 +237,8 @@ export const syncService = Object.freeze({
           uploadSale: async (args) => {
             activePhase = 'upload'
             emitProgress('upload', 'Uploading local sales…')
-            return rawAdapter.uploadSale(args)
+            const ack = await rawAdapter.uploadSale(args)
+            return ack
           },
           reconcileOperation: async (args) => {
             activePhase = 'upload'
@@ -247,16 +256,19 @@ export const syncService = Object.freeze({
         })
         const engine = createSyncEngine({ transport: adapter })
         activePhase = 'upload'
-        await flushPendingInventoryOps({ user, client, allowHosted: true }).catch(() => {})
+        await flushPendingInventoryOps({ user, client: syncClient, allowHosted: true }).catch(() => {})
         await engine.resumePending(user)
         const result = await engine.sync(user)
         activePhase = 'settings'
         emitProgress('settings', 'Refreshing store settings and staff profiles…')
-        const flushRes = await flushPendingStoreProfileSync({ user, client, allowHosted: true }).catch(() => ({ status: 'pending' }))
-        await fetchAndCacheCloudStoreProfile({ user, client, allowHosted: true }).catch(() => {})
-        await fetchAndCacheActorProfile({ user, client, allowHosted: true }).catch(() => {})
-        await flushPendingLedgerRecords({ user, client, allowHosted: true }).catch(() => {})
-        await hydrateStoreProductImages({ user, client }).catch(() => {})
+        const flushRes = await flushPendingStoreProfileSync({ user, client: syncClient, allowHosted: true }).catch(() => ({ status: 'pending' }))
+        await fetchAndCacheCloudStoreProfile({ user, client: syncClient, allowHosted: true }).catch(() => {})
+        await fetchAndCacheActorProfile({ user, client: syncClient, allowHosted: true }).catch(() => {})
+        await flushPendingLedgerRecords({ user, client: syncClient, allowHosted: true }).catch(() => {})
+        await hydrateStoreProductImages({ user, client: syncClient }).catch(() => {})
+        if (syncClient.isExpressSyncClient || client === supabase) {
+          await triggerBackendDualDbSync(scope.storeId).catch(() => {})
+        }
         return { device, result, settingsStatus: flushRes?.status || 'clean' }
       }
 

@@ -44,16 +44,29 @@ try {
   }
 
   const runners = []
-  if (config.backendMode === 'supabase' && app.locals.mysql10TablePool && app.locals.supabaseSyncClientFactory) {
-    runners.push(createMysqlToSupabaseSyncRunner({
-      pool: app.locals.mysql10TablePool,
-      supabaseClientFactory: app.locals.supabaseSyncClientFactory,
-      readCache: app.locals.readCache,
-      writeQueue: app.locals.writeQueue,
-    }))
+  if (
+    config.backendMode === 'supabase'
+    && app.locals.mysql10TablePool
+    && app.locals.supabaseSyncClientFactory
+    && process.env.MYSQL_AUTO_SYNC !== 'false'
+  ) {
+    if (app.locals.dualDbSync) {
+      runners.push(app.locals.dualDbSync.createRunner())
+    } else {
+      runners.push(createMysqlToSupabaseSyncRunner({
+        pool: app.locals.mysql10TablePool,
+        supabaseClientFactory: app.locals.supabaseSyncClientFactory,
+        readCache: app.locals.readCache,
+        writeQueue: app.locals.writeQueue,
+      }))
+    }
   }
-  const workers = createWorkerLifecycle({ runners, intervalMs: 30_000 })
+  const syncIntervalMs = Math.max(5_000, Number(process.env.MYSQL_SYNC_INTERVAL_MS || 20_000))
+  const workers = createWorkerLifecycle({ runners, intervalMs: syncIntervalMs })
   if (runners.length > 0 && role !== 'api-no-worker') {
+    if (app.locals.dualDbSync) {
+      void app.locals.dualDbSync.syncNow({ reason: 'startup' }).catch(() => {})
+    }
     workers.start()
   }
   const shutdown = createShutdown({ server, workers: [workers], closeResources: async () => {

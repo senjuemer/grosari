@@ -12,6 +12,7 @@ import { createCatalogWrites } from './routes/catalogWrites.js'
 import { createSupabaseReadiness } from './supabaseReadiness.js'
 import { createOtpAuthRouter } from './routes/otpAuthRouter.js'
 import { createMysql10TableClient, createMysqlDatabasePool } from './mysql10TableService.js'
+import { createDualDbSyncService } from './services/dualDbSyncService.js'
 import { createMysqlAuthStack } from './supabaseAuthStack.js'
 import { isValidPublishableKey, isValidServiceRoleKey } from './supabaseClient.js'
 import { createTtlCache } from './utils/ttlCache.js'
@@ -83,6 +84,16 @@ export function createApp(runtimeConfig = config) {
     }
   }
   app.locals.supabaseSyncClientFactory = hosted?.primaryClientFactory || null
+  const dualDbSync = runtimeConfig.backendMode !== 'local'
+    ? createDualDbSyncService({
+      supabaseClientFactory: hosted?.primaryClientFactory || null,
+      mysqlPool,
+      writeQueue,
+      readCache,
+      autoSyncEnabled: process.env.MYSQL_AUTO_SYNC !== 'false',
+    })
+    : null
+  app.locals.dualDbSync = dualDbSync
   app.locals.databaseStatus = runtimeConfig.backendMode === 'mysql'
     ? 'starting'
     : runtimeConfig.backendMode === 'local'
@@ -194,22 +205,54 @@ export function createApp(runtimeConfig = config) {
       .status(ready ? 200 : 503)
       .json({ status: ready ? 'ready' : 'not_ready', database: app.locals.databaseStatus })
   })
+  app.get('/api/sync/status', async (_request, response) => {
+    response.set('Cache-Control', 'no-store')
+    if (!dualDbSync) {
+      return response.json({
+        backendMode: runtimeConfig.backendMode,
+        autoSyncEnabled: false,
+        mysqlAvailable: false,
+        supabaseAvailable: false,
+      })
+    }
+    const status = await dualDbSync.getStatus()
+    return response.json({ backendMode: runtimeConfig.backendMode, ...status })
+  })
+  app.post('/api/sync/now', async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    if (!dualDbSync) {
+      return response.json({
+        ok: false,
+        skipped: 'local_only',
+        backendMode: runtimeConfig.backendMode,
+        mysqlAvailable: false,
+        supabaseAvailable: false,
+      })
+    }
+    const summary = await dualDbSync.syncNow({
+      storeId: request.body?.storeId ?? request.body?.store_id ?? null,
+      retryFailed: Boolean(request.body?.retryFailed ?? request.body?.retry_failed),
+      reason: 'manual',
+    })
+    return response.json({ backendMode: runtimeConfig.backendMode, ...summary })
+  })
   if (runtimeConfig.backendMode === 'supabase' && diagnosticRouter) {
     app.use('/api', diagnosticRouter)
   }
   if (hosted) {
     app.use('/api', createStoreReads({ ...hosted, readCache }))
-    app.use('/api', createCatalogWrites({ ...hosted, readCache, writeQueue }))
+    app.use('/api', createCatalogWrites({ ...hosted, readCache, writeQueue, dualDbSync }))
     app.use('/api', createSyncRouter({
       ...hosted,
       mysqlPool,
       supabaseSyncClientFactory: hosted.primaryClientFactory || null,
       readCache,
       writeQueue,
+      dualDbSync,
     }))
     app.use('/api', createScannerRouter({ ...hosted, readCache }))
   }
-  app.use('/api', createOtpAuthRouter(effectiveConfig, { mysqlPool }))
+  app.use('/api', createOtpAuthRouter(effectiveConfig, { mysqlPool, dualDbSync }))
   app.use('/api/auth', (_request, response) => response.status(503).json({
     message: 'Legacy email/password authentication routes are unavailable and disabled. Use a username and password.',
   }))

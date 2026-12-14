@@ -2,6 +2,7 @@ import { addScopedRecord, db, deleteScopedRecord, getStoreAppRecords, updateScop
 import { belongsToScope, createSecureUuid, getLocalScope } from '../database/localScope'
 import { isEntityId } from '../database/deviceIdentity'
 import { fromDbPhMobile, toDbPhMobile } from '../utils/phMobile'
+import { createExpressSyncClient, emitLocalMutation, shouldUseExpressSyncClient } from './expressSyncClient'
 import { supabase } from './supabase'
 import { isHostedSyncEnabled } from './sync'
 
@@ -41,7 +42,10 @@ export function isDuplicateGcashError(error) {
 }
 
 export async function syncGcashRecordToCloud({ record, user, client = supabase, allowHosted } = {}) {
-  if (!record || !user?.storeId || !isHostedSyncEnabled({ allowHosted }) || !isOnline() || !client?.from) {
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
+  if (!record || !user?.storeId || !isHostedSyncEnabled({ allowHosted }) || !isOnline() || !activeClient?.from) {
     return { status: 'pending', record }
   }
   const scope = user?.scopeKey ? user : getLocalScope(user)
@@ -60,7 +64,7 @@ export async function syncGcashRecordToCloud({ record, user, client = supabase, 
     const cleanRef = String(record.reference || '').trim().slice(0, 64)
     let existingRef = null
     try {
-      const precheck = await client
+      const precheck = await activeClient
         .from('gcash')
         .select('gcash_id')
         .eq('reference_number', cleanRef)
@@ -85,7 +89,7 @@ export async function syncGcashRecordToCloud({ record, user, client = supabase, 
 
     const dbMobile = record.phone ? toDbPhMobile(record.phone) : null
     const option = String(record.kind || 'cash-in').toLowerCase().replace('-', '_') === 'cash_out' ? 'cash_out' : 'cash_in'
-    const { data, error } = await client
+    const { data, error } = await activeClient
       .from('gcash')
       .insert({
         option,
@@ -118,7 +122,7 @@ export async function syncGcashRecordToCloud({ record, user, client = supabase, 
       return { status: 'pending', error: 'Cloud sync deferred', record }
     }
 
-    await client.from('sync').insert({
+    await activeClient.from('sync').insert({
       store_id: toDbId(scope.storeId),
       pos_id: null,
       entity_type: 'gcash',
@@ -131,6 +135,7 @@ export async function syncGcashRecordToCloud({ record, user, client = supabase, 
     if (canMutateLocal) {
       await updateScopedRecord('appRecords', record.id, patch, scope).catch(() => {})
     }
+    emitLocalMutation('gcash')
     return { status: 'synced', record: { ...record, ...patch } }
   } catch (err) {
     if (isDuplicateGcashError(err)) {
@@ -203,12 +208,16 @@ export async function saveStoreEload({ user, network, mobileNumber, promoName = 
     syncStatus: 'PENDING_SYNC',
   }
   localRecord.id = await addScopedRecord('appRecords', localRecord, scope)
+  emitLocalMutation('eload')
 
-  if (isHostedSyncEnabled({ allowHosted }) && isOnline() && client?.from) {
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
+  if (isHostedSyncEnabled({ allowHosted }) && isOnline() && activeClient?.from) {
     try {
       const dbMobile = toDbPhMobile(cleanMobile)
       if (!dbMobile) return localRecord
-      const { data, error } = await client
+      const { data, error } = await activeClient
         .from('eload')
         .insert({
           network: cleanNetwork.slice(0, 24),
@@ -223,7 +232,7 @@ export async function saveStoreEload({ user, network, mobileNumber, promoName = 
         .select('*')
         .single()
       if (!error && data?.eload_id) {
-        await client.from('sync').insert({
+        await activeClient.from('sync').insert({
           store_id: toDbId(scope.storeId),
           pos_id: null,
           entity_type: 'eload',
@@ -284,7 +293,10 @@ export async function removeLocalUnsyncedRecord({ user, id }) {
 }
 
 export async function flushPendingLedgerRecords({ user, client = supabase, allowHosted } = {}) {
-  if (!user?.storeId || !isHostedSyncEnabled({ allowHosted }) || !isOnline() || !client?.from) {
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
+  if (!user?.storeId || !isHostedSyncEnabled({ allowHosted }) || !isOnline() || !activeClient?.from) {
     return { synced: 0 }
   }
   const scope = getLocalScope(user)
@@ -301,13 +313,13 @@ export async function flushPendingLedgerRecords({ user, client = supabase, allow
   let synced = 0
   for (const row of pendingRows) {
     if (row.type === 'gcash') {
-      const res = await syncGcashRecordToCloud({ record: row, user: scope, client, allowHosted: true })
+      const res = await syncGcashRecordToCloud({ record: row, user: scope, client: activeClient, allowHosted: true })
       if (res.status === 'synced') synced += 1
     } else if (row.type === 'eload' && row.amountCentavos > 0) {
       const dbMobile = toDbPhMobile(row.name)
       if (!dbMobile) continue
       const nowIso = new Date().toISOString()
-      const { data, error } = await client
+      const { data, error } = await activeClient
         .from('eload')
         .insert({
           network: String(row.kind || 'Globe').slice(0, 24),
@@ -333,13 +345,16 @@ export async function flushPendingLedgerRecords({ user, client = supabase, allow
 
 export async function loadMergedLedgerRecords({ user, type, client = supabase, allowHosted } = {}) {
   const scope = getLocalScope(user)
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const localRows = await getStoreAppRecords(user, type)
   const merged = new Map()
 
-  if (isHostedSyncEnabled({ allowHosted }) && isOnline() && client?.from) {
+  if (isHostedSyncEnabled({ allowHosted }) && isOnline() && activeClient?.from) {
     try {
       if (type === 'gcash') {
-        const { data, error } = await client
+        const { data, error } = await activeClient
           .from('gcash')
           .select('gcash_id,option,customer_name,mobile_number,principal_amount,service_fee,reference_number,occurred_at,created_at')
           .order('gcash_id', { ascending: false })
@@ -364,7 +379,7 @@ export async function loadMergedLedgerRecords({ user, type, client = supabase, a
           }
         }
       } else if (type === 'eload') {
-        const { data, error } = await client
+        const { data, error } = await activeClient
           .from('eload')
           .select('eload_id,network,mobile_number,promo_name,load_amount,cost,service_fee,reference_number,created_at')
           .order('eload_id', { ascending: false })
@@ -389,7 +404,7 @@ export async function loadMergedLedgerRecords({ user, type, client = supabase, a
           }
         }
       } else if (type === 'customer') {
-        const { data, error } = await client
+        const { data, error } = await activeClient
           .from('utang')
           .select('utang_id,customer_name,contact_number,address,credit_limit,created_at,sales!inner(pos!inner(store_id))')
           .eq('sales.pos.store_id', toDbId(scope.storeId))
@@ -439,15 +454,18 @@ export async function loadMergedLedgerRecords({ user, type, client = supabase, a
 
 export async function loadMergedUtangRecords({ user, client = supabase, allowHosted } = {}) {
   const scope = getLocalScope(user)
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const [localUtang, mergedCustomers] = await Promise.all([
     getStoreAppRecords(user, 'utang'),
-    loadMergedLedgerRecords({ user, type: 'customer', client, allowHosted }),
+    loadMergedLedgerRecords({ user, type: 'customer', client: activeClient, allowHosted }),
   ])
   const records = [...localUtang]
 
-  if (isHostedSyncEnabled({ allowHosted }) && isOnline() && client?.from) {
+  if (isHostedSyncEnabled({ allowHosted }) && isOnline() && activeClient?.from) {
     try {
-      const { data: utangRows, error } = await client
+      const { data: utangRows, error } = await activeClient
         .from('utang')
         .select('utang_id,sale_id,customer_name,contact_number,address,credit_limit,principal_amount,paid_amount,payment_amount,payment_method,reference_number,paid_at,status,due_date,notes,created_at,updated_at,sales!inner(sale_id,receipt_number,subtotal,discount_amount,total_amount,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,unit_price,line_total,status,created_at,pos!inner(store_id,user_id,product_id))')
         .eq('sales.pos.store_id', toDbId(scope.storeId))

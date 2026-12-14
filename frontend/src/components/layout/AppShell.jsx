@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Store, X } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
-import { isHostedSyncEnabled, syncService } from '../../services/sync'
+import { getSyncDiagnostics, isHostedSyncEnabled, syncService } from '../../services/sync'
 import Header from './Header'
 import Sidebar, { MAIN_NAV_ITEMS } from './Sidebar'
 import { useAuth } from '../../context/AuthContext'
@@ -27,6 +27,11 @@ export default function AppShell() {
   const [online, setOnline] = useState(navigator.onLine)
   const [pending, setPending] = useState(0)
   const [syncState, setSyncState] = useState('idle')
+  const [syncError, setSyncError] = useState('')
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => (user ? getSyncDiagnostics(user)?.lastSyncedAt || null : null))
+  const backoffFailuresRef = useRef(0)
+  const periodicTimerRef = useRef(null)
+  const mutationTimerRef = useRef(null)
   const updatePending = useCallback(async () => {
     if (!user) { setPending(0); return }
     const count = await syncService.pendingCount(user)
@@ -45,10 +50,22 @@ export default function AppShell() {
       await updatePending()
       return null
     }
+    if (manual) backoffFailuresRef.current = 0
     setSyncState('syncing')
     const outcome = await syncService.sync(user, { manual })
     const count = await syncService.pendingCount(user)
+    const diag = getSyncDiagnostics(user)
     setPending(count)
+    setLastSyncedAt(outcome?.lastSyncedAt || diag?.lastSyncedAt || null)
+    if (outcome?.state === 'failed') {
+      backoffFailuresRef.current = Math.min(3, backoffFailuresRef.current + 1)
+      setSyncError(diag?.lastErrorMessage || outcome?.message || 'Sync error')
+    } else if (outcome?.state === 'synced') {
+      backoffFailuresRef.current = 0
+      setSyncError('')
+    } else if (outcome?.state === 'offline') {
+      setSyncError('')
+    }
     setSyncState(outcome?.state === 'synced' ? 'synced' : outcome?.state === 'failed' ? 'failed' : outcome?.state === 'offline' ? (count > 0 ? 'offline-pending' : 'offline') : 'idle')
     if (outcome?.state === 'synced') {
       window.dispatchEvent(new CustomEvent('grosari:sync-completed'))
@@ -61,19 +78,32 @@ export default function AppShell() {
   const visibleMobileMoreItems = authorizedItems.filter((item) => !primaryMobilePaths.has(item.path))
 
   useEffect(() => {
-    void runCloudSync()
+    let active = true
+    const scheduleNextSync = () => {
+      if (periodicTimerRef.current) clearTimeout(periodicTimerRef.current)
+      const delayMs = Math.min(160_000, 20_000 * (2 ** backoffFailuresRef.current))
+      periodicTimerRef.current = setTimeout(async () => {
+        if (!active) return
+        if (navigator.onLine && isHostedSyncEnabled()) {
+          await runCloudSync()
+        }
+        if (active) scheduleNextSync()
+      }, delayMs)
+    }
+
+    void runCloudSync().then(() => {
+      if (active) scheduleNextSync()
+    })
     if (user?.storeId && navigator.onLine && isHostedSyncEnabled()) {
       void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
     }
     const queue = setInterval(updatePending, 3000)
-    const periodicSync = setInterval(() => {
-      if (navigator.onLine && isHostedSyncEnabled()) void runCloudSync()
-    }, 15000)
     const connected = () => {
       const isOnline = navigator.onLine
       setOnline(isOnline)
       if (isOnline) {
-        void runCloudSync()
+        backoffFailuresRef.current = 0
+        void runCloudSync().then(() => { if (active) scheduleNextSync() })
         if (user?.storeId) void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
       } else {
         void updatePending()
@@ -81,16 +111,28 @@ export default function AppShell() {
     }
     const onForeground = () => {
       if (navigator.onLine && isHostedSyncEnabled()) {
+        backoffFailuresRef.current = 0
         if (user?.storeId) void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
-        void runCloudSync()
+        void runCloudSync().then(() => { if (active) scheduleNextSync() })
       }
     }
     const onVisibility = () => {
       if (document.visibilityState === 'visible') onForeground()
     }
+    const onLocalMutation = () => {
+      void updatePending()
+      if (!navigator.onLine || !isHostedSyncEnabled()) return
+      if (mutationTimerRef.current) clearTimeout(mutationTimerRef.current)
+      mutationTimerRef.current = setTimeout(() => {
+        backoffFailuresRef.current = 0
+        void runCloudSync()
+      }, 250)
+    }
     window.addEventListener('online', connected); window.addEventListener('offline', connected)
     window.addEventListener('focus', onForeground)
     document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('grosari:local-mutation', onLocalMutation)
+    window.addEventListener('grosari:sale-completed', onLocalMutation)
 
     let channel = null
     if (user?.storeId && isHostedSyncEnabled() && typeof supabase?.channel === 'function') {
@@ -100,9 +142,9 @@ export default function AppShell() {
           .channel(`store-profile:${user.storeId}`)
           .on(
             'postgres_changes',
-            { event: 'UPDATE', schema: 'public', table: 'stores', filter: `id=eq.${user.storeId}` },
+            { event: 'UPDATE', schema: 'public', table: 'store', filter: `store_id=eq.${user.storeId}` },
             (payload) => {
-              if (payload?.new?.id === user.storeId) {
+              if (String(payload?.new?.store_id ?? '') === String(user.storeId)) {
                 void applyRealtimeStoreProfileUpdate(user, payload.new).catch(() => {})
               } else {
                 void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
@@ -116,12 +158,16 @@ export default function AppShell() {
     }
 
     return () => {
+      active = false
       clearInterval(queue)
-      clearInterval(periodicSync)
+      if (periodicTimerRef.current) clearTimeout(periodicTimerRef.current)
+      if (mutationTimerRef.current) clearTimeout(mutationTimerRef.current)
       window.removeEventListener('online', connected)
       window.removeEventListener('offline', connected)
       window.removeEventListener('focus', onForeground)
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('grosari:local-mutation', onLocalMutation)
+      window.removeEventListener('grosari:sale-completed', onLocalMutation)
       if (channel && typeof supabase?.removeChannel === 'function') {
         void supabase.removeChannel(channel)
       }
@@ -136,11 +182,14 @@ export default function AppShell() {
       <Header
         pending={pending}
         syncState={syncState}
+        syncError={syncError}
+        lastSyncedAt={lastSyncedAt}
+        online={online}
         syncEnabled={syncEnabled}
         onSyncNow={syncEnabled ? () => runCloudSync({ manual: true }) : undefined}
         title={titles[location.pathname] || 'Workspace'}
       />
-      <Outlet context={{ online, pending, syncState, refreshPending: updatePending, runCloudSync }}/>
+      <Outlet context={{ online, pending, syncState, syncError, lastSyncedAt, refreshPending: updatePending, runCloudSync }}/>
     </div>
     {moreOpen && <div className="fixed inset-0 z-40 bg-white lg:hidden">
       <section role="dialog" aria-modal="true" aria-labelledby="more-navigation-title" className="flex h-full flex-col bg-white px-5 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))]">

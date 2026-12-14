@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { db } from '../database/localDb'
 import { supabase } from './supabase'
+import { createExpressSyncClient, emitLocalMutation, shouldUseExpressSyncClient } from './expressSyncClient'
 import { isHostedSyncEnabled } from './sync'
 import { listStaff } from './staffManagement'
 import { fromDbPhMobile, toDbPhMobile } from '../utils/phMobile'
@@ -439,6 +440,9 @@ export async function applyRealtimeStoreProfileUpdate(user, cloudRow) {
 
 export async function fetchAndCacheCloudStoreProfile({ user, client = supabase, allowHosted } = {}) {
   if (!user?.storeId) return null
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const existing = await getCachedStoreProfile(user)
 
   if (!isHostedSyncEnabled({ allowHosted }) || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
@@ -452,7 +456,7 @@ export async function fetchAndCacheCloudStoreProfile({ user, client = supabase, 
 
   const task = (async () => {
     try {
-      const cloudRow = await queryCloudStoreRow({ storeId: user.storeId, client })
+      const cloudRow = await queryCloudStoreRow({ storeId: user.storeId, client: activeClient })
       if (!cloudRow) return existing
       return reconcileIncomingCloudProfile({ user, cloudRow })
     } catch {
@@ -504,10 +508,13 @@ export async function flushPendingStoreProfileSync({ user, client = supabase, al
     }
   }
 
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const draft = extractProfileFields(current.pendingPayload)
 
   const runUpdate = async (draftValues) =>
-    client
+    activeClient
       .from('store')
       .update(buildStoreUpdatePayload(draftValues))
       .eq('store_id', toDbId(user.storeId))
@@ -620,6 +627,7 @@ export async function saveStoreProfile({ user, values, client = supabase, forceO
       if (!online) {
       await saveCachedStoreProfile(pendingRecord)
       emitStoreProfileUpdated(user.storeId, pendingRecord)
+      emitLocalMutation('store')
       return {
         status: 'offline',
           message: "You're offline. Changes are saved locally and will be uploaded when the configured sync service is available.",
@@ -627,8 +635,12 @@ export async function saveStoreProfile({ user, values, client = supabase, forceO
       }
     }
 
+    const activeClient = shouldUseExpressSyncClient(client, supabase)
+      ? createExpressSyncClient({ user })
+      : client
+
     const callSaveUpdate = async (draftValues) =>
-      client
+      activeClient
         .from('store')
         .update(buildStoreUpdatePayload(draftValues))
         .eq('store_id', toDbId(user.storeId))
@@ -674,6 +686,7 @@ export async function saveStoreProfile({ user, values, client = supabase, forceO
       await saveCachedStoreProfile(syncedProfile)
       markLegacyDeviceSettingsResolved(user)
       emitStoreProfileUpdated(user.storeId, syncedProfile)
+      emitLocalMutation('store')
       return {
         status: 'synced',
         ...(wasAutoMerged ? { merged: true } : {}),

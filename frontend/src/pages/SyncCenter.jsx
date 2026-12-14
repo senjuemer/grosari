@@ -18,6 +18,7 @@ import { getSyncDiagnostics, isHostedSyncEnabled, syncService } from '../service
 import { deriveSyncStatusSummary, formatPhaseLabel } from '../services/syncStatus'
 import { useStoreProfile } from '../services/storeProfile'
 import { createMysqlSyncClient, listMysqlSyncClients, revokeMysqlSyncClient } from '../services/mysqlSyncClients'
+import { fetchBackendDualDbStatus } from '../services/expressSyncClient'
 
 function formatTimestamp(iso) {
   if (!iso) return 'Not yet recorded on this device'
@@ -73,6 +74,7 @@ export default function SyncCenter({ embedded = false }) {
   const [issuedToken, setIssuedToken] = useState(null)
   const [mirrorBusy, setMirrorBusy] = useState(false)
   const [mirrorError, setMirrorError] = useState('')
+  const [dualDbStatus, setDualDbStatus] = useState(null)
   const transportEnabled = isHostedSyncEnabled()
 
   const userId = user?.id
@@ -92,8 +94,12 @@ export default function SyncCenter({ embedded = false }) {
     setNotes(loadedNotes)
     if (storeRole === 'owner' && transportEnabled) {
       try {
-        const list = await listMysqlSyncClients({ storeId })
+        const [list, dbStat] = await Promise.all([
+          listMysqlSyncClients({ storeId }),
+          fetchBackendDualDbStatus().catch(() => null),
+        ])
         setMirrorClients(list)
+        setDualDbStatus(dbStat)
         setMirrorError('')
       } catch {
         setMirrorClients([])
@@ -393,6 +399,13 @@ export default function SyncCenter({ embedded = false }) {
                 <p><strong className="text-slate-800">Diagnostic code:</strong> {summary.errorCode || 'None'}</p>
                 <p><strong className="text-slate-800">Store ID:</strong> {user?.storeId?.slice(0, 8) || '—'}…</p>
               </div>
+              {dualDbStatus && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                  <strong className="text-slate-800">Dual-DB Mirror:</strong>{' '}
+                  Supabase {dualDbStatus.supabaseAvailable ? 'Connected' : 'Unavailable'} · Local MySQL {dualDbStatus.mysqlAvailable ? 'Connected' : 'Standby'}
+                  {dualDbStatus.lastSyncedAt ? ` · Last dual sync ${formatTimestamp(dualDbStatus.lastSyncedAt)}` : ''}
+                </div>
+              )}
             </div>
           )}
         </div>

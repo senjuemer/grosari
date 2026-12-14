@@ -11,6 +11,9 @@ import {
 } from './supabaseInventory'
 import { isHostedSyncEnabled } from './sync'
 import { supabase } from './supabase'
+import { buildApiUrl } from './apiBaseUrl'
+import { getApiSessionToken } from './mobilePinAuth'
+import { createExpressSyncClient, emitLocalMutation, shouldUseExpressSyncClient } from './expressSyncClient'
 
 export const UNIT_CODE_MAP = {
   pc: 'pc',
@@ -127,6 +130,7 @@ export async function enqueueInventoryOperation({
       createdAt: new Date().toISOString(),
     }
     await db.pendingInventoryOps.put(record)
+    emitLocalMutation('inventory')
     return record
   })
 }
@@ -180,7 +184,10 @@ async function migrateLocalProductIdentity({ scope, oldId, newVariantId, catalog
 }
 
 export async function flushPendingInventoryOps({ user, client = supabase, allowHosted } = {}) {
-  if (!user?.storeId || user.storeRole !== 'owner' || !isHostedSyncEnabled({ allowHosted }) || !isOnline() || !client?.from) {
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
+  if (!user?.storeId || user.storeRole !== 'owner' || !isHostedSyncEnabled({ allowHosted }) || !isOnline() || !activeClient?.from) {
     return { synced: 0 }
   }
   const scope = getLocalScope(user)
@@ -197,7 +204,7 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
         const unitLabel = op.payload?.baseUnit || 'Piece'
         const created = await createSupabaseProduct({
           user,
-          client,
+          client: activeClient,
           product: {
             ...op.payload?.rpcPayload,
             unit_code: op.payload?.rpcPayload?.unit_code || unitCode,
@@ -213,7 +220,7 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
         if (op.payload?.imageDataUrl && op.payload.imageDataUrl.startsWith('data:image/') && isEntityId(catalogProductId)) {
           try {
             const storagePath = await uploadProductImageToStorage({
-              client,
+              client: activeClient,
               storeId: scope.storeId,
               productId: catalogProductId,
               dataUrl: op.payload.imageDataUrl,
@@ -222,7 +229,7 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
               uploadedImagePath = storagePath
               await updateSupabaseProduct({
                 user,
-                client,
+                client: activeClient,
                 productId: catalogProductId,
                 product: {
                   ...op.payload?.rpcPayload,
@@ -265,7 +272,7 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
         if (op.payload?.imageDataUrl && op.payload.imageDataUrl.startsWith('data:image/')) {
           try {
             const storagePath = await uploadProductImageToStorage({
-              client,
+              client: activeClient,
               storeId: scope.storeId,
               productId: targetProductId,
               dataUrl: op.payload.imageDataUrl,
@@ -278,7 +285,7 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
 
         await updateSupabaseProduct({
           user,
-          client,
+          client: activeClient,
           productId: targetProductId,
           product: {
             ...op.payload?.rpcPayload,
@@ -295,7 +302,7 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
         const catalogProductId = op.catalogProductId || cached?.catalogProductId || (isEntityId(op.localProductId) ? op.localProductId : null)
         if (isEntityId(catalogProductId)) {
           try {
-            await archiveSupabaseProduct({ user, client, productId: catalogProductId })
+            await archiveSupabaseProduct({ user, client: activeClient, productId: catalogProductId })
           } catch (err) {
             if (!/Product unavailable/i.test(String(err?.message || ''))) {
               throw err
@@ -310,12 +317,34 @@ export async function flushPendingInventoryOps({ user, client = supabase, allowH
         if (!isEntityId(targetProductId)) {
           throw new Error('Missing server product identity for queued stock adjustment.')
         }
-        const adjusted = await adjustSupabaseStock({
-          user,
-          client,
-          productId: targetProductId,
-          quantityDelta: op.payload?.quantityDelta,
-        })
+        let adjusted = null
+        if (activeClient.isExpressSyncClient) {
+          const token = getApiSessionToken()
+          const adjRes = await globalThis.fetch(buildApiUrl(`/api/stores/${encodeURIComponent(scope.storeId)}/stock-adjustments`), {
+            method: 'POST',
+            credentials: 'omit',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({
+              device: '1',
+              operation: op.operationId || Date.now(),
+              payload: { product_id: targetProductId, quantity_delta: op.payload?.quantityDelta },
+            }),
+          })
+          const adjBody = await adjRes.json().catch(() => ({}))
+          if (!adjRes.ok) throw new Error(adjBody?.message || `Stock adjustment failed (${adjRes.status})`)
+          adjusted = adjBody?.data || null
+        } else {
+          adjusted = await adjustSupabaseStock({
+            user,
+            client: activeClient,
+            productId: targetProductId,
+            quantityDelta: op.payload?.quantityDelta,
+          })
+        }
         if (cached && adjusted?.quantity !== undefined && adjusted?.quantity !== null) {
           const nextStock = Math.round(Number(adjusted.quantity) * 1000) / 1000
           await putStoreCatalogRecord({

@@ -81,6 +81,8 @@ function BusinessClock() {
 export default function Header({
   pending,
   syncState,
+  syncError = '',
+  online = true,
   syncEnabled = true,
   onSyncNow,
   title,
@@ -167,6 +169,33 @@ export default function Header({
         <span className="text-sm font-semibold text-slate-800">{title}</span>
       </div>
       <div className="flex items-center gap-1.5 sm:gap-2">
+        {syncEnabled && (
+          <button
+            type="button"
+            onClick={() => navigate('/sync')}
+            title={syncError || (pending > 0 ? `${pending} change(s) queued` : 'Open synchronization center')}
+            aria-label="Open synchronization center"
+            className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+              syncState === 'failed'
+                ? 'border-rose-200 bg-rose-50 text-rose-700'
+                : !online || syncState === 'offline' || syncState === 'offline-pending'
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : syncState === 'syncing'
+                    ? 'border-blue-200 bg-blue-50 text-blue-700'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            {syncState === 'syncing'
+              ? 'Syncing…'
+              : !online || syncState === 'offline' || syncState === 'offline-pending'
+                ? (pending > 0 ? `Offline · ${pending} Queued` : 'Offline')
+                : syncState === 'failed'
+                  ? 'Sync Error'
+                  : pending > 0
+                    ? `Queued (${pending})`
+                    : 'Synced'}
+          </button>
+        )}
         {syncEnabled && onSyncNow && (
           <button
             type="button"
@@ -178,13 +207,6 @@ export default function Header({
             <RefreshCw size={15} className={syncState === 'syncing' ? 'animate-spin' : ''}/>
           </button>
         )}
-        {syncEnabled && <button
-          onClick={() => navigate('/sync')}
-          aria-label="Open synchronization center"
-          className="text-xs font-bold text-slate-500 hover:text-sari-700 hidden sm:inline"
-        >
-          Queue
-        </button>}
       </div>
       <div className="hidden h-8 w-px bg-slate-200 lg:block"/>
       {Array.isArray(user?.memberships) && user.memberships.length > 1 && <button onClick={() => navigate('/stores')} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Switch store</button>}

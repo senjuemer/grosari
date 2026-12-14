@@ -38,6 +38,7 @@ export function createSyncRouter({
   supabaseSyncClientFactory = null,
   readCache = null,
   writeQueue = createResourceWriteQueue(),
+  dualDbSync = null,
 }) {
   if (!authStack?.requireSupabaseAuth || typeof clientFactory !== 'function') {
     throw new TypeError('Authenticated request dependencies required')
@@ -210,6 +211,7 @@ export function createSyncRouter({
             : { value: await executeQueued(), deduplicated: false }
 
           readCache?.invalidatePrefix(`store:${storeId}:`)
+          await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'sale' }).catch(() => {})
           return res.set('Cache-Control', 'no-store').json({ data: deduped.value.data })
         }
 
@@ -417,6 +419,7 @@ export function createSyncRouter({
           synced_at: nowIso,
         })
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'gcash' }).catch(() => {})
         return res.status(201).json({ data: sanitizeGcashRow(data) })
       } catch (error) {
         return next(error)
@@ -494,6 +497,7 @@ export function createSyncRouter({
           synced_at: nowIso,
         })
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'eload' }).catch(() => {})
         return res.status(201).json({ data: sanitizeEloadRow(data) })
       } catch (error) {
         return next(error)
@@ -597,6 +601,7 @@ export function createSyncRouter({
           synced_at: nowIso,
         })
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'utang' }).catch(() => {})
         return res.json({ data: sanitizeUtangRow(data) })
       } catch (error) {
         return next(error)

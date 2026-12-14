@@ -130,6 +130,7 @@ export function createOtpAuthRouter(
     mysqlPool = null,
     dbClient: dbClientOverride = null,
     emailSender = null,
+    dualDbSync = null,
   } = {},
 ) {
   const router = Router()
@@ -569,6 +570,7 @@ export function createOtpAuthRouter(
         }).catch(() => {})
       }
       const token = await signSessionToken({ user: finalUser, runtimeConfig, signingSecret })
+      await dualDbSync?.mirrorStoreActivity({ storeId: createdStore.store_id, entityType: 'user' }).catch(() => {})
       return res.status(201).json({
         user: sanitizeUserRow(finalUser),
         store: sanitizeStoreRow(createdStore),
@@ -785,6 +787,7 @@ export function createOtpAuthRouter(
 
       clearAllLockoutsForUser(entry.username)
       resetCodes.delete(email)
+      await dualDbSync?.mirrorStoreActivity({ entityType: 'user' }).catch(() => {})
 
       return res.json({
         ok: true,

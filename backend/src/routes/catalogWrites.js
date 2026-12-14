@@ -47,6 +47,7 @@ export function createCatalogWrites({
   clientFactory,
   readCache = null,
   writeQueue = createResourceWriteQueue(),
+  dualDbSync = null,
 }) {
   const router = Router()
   const store = storeIdSourceFromPaths('params.storeId')
@@ -220,6 +221,7 @@ export function createCatalogWrites({
           return res.status(mapWriteError(outcome.error)).json({ message: 'Catalog operation could not be confirmed.' })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'product' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: outcome.data })
       } catch (error) {
         return next(error)
@@ -306,6 +308,7 @@ export function createCatalogWrites({
           return res.status(mapWriteError(outcome.error)).json({ message: 'Catalog operation could not be confirmed.' })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'product' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: outcome.data })
       } catch (error) {
         return next(error)
@@ -349,6 +352,7 @@ export function createCatalogWrites({
           return res.status(mapWriteError(outcome.error)).json({ message: 'Catalog operation could not be confirmed.' })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorDeleteToMysql({ table: 'products', keyCol: 'product_id', keyVal: productId, storeId }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: outcome.data })
       } catch (error) {
         return next(error)
@@ -491,6 +495,7 @@ export function createCatalogWrites({
           return res.status(mapWriteError(outcome.error)).json({ message: 'Catalog operation could not be confirmed.' })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'inventory' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: outcome.data })
       } catch (error) {
         return next(error)
@@ -559,6 +564,7 @@ export function createCatalogWrites({
           return res.status(mapWriteError(outcome.error)).json({ message: 'Store profile could not be updated.' })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'store' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: outcome.data })
       } catch (error) {
         return next(error)
@@ -616,6 +622,7 @@ export function createCatalogWrites({
           await removeFromStorageBucket(client, { bucket: GCASH_QR_BUCKET, path: previousQrPath })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'store' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: sanitizeStoreRow(data) })
       } catch (error) {
         return next(error)
@@ -649,6 +656,7 @@ export function createCatalogWrites({
           .single()
         if (error || !data) return res.status(503).json({ message: 'Could not remove GCash QR.' })
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'store' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: sanitizeStoreRow(data) })
       } catch (error) {
         return next(error)
@@ -702,6 +710,7 @@ export function createCatalogWrites({
           await removeFromStorageBucket(client, { bucket: AVATAR_BUCKET, path: previousAvatarPath })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'user' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: sanitizeUserRow(data) })
       } catch (error) {
         return next(error)
@@ -744,6 +753,7 @@ export function createCatalogWrites({
           .single()
         if (error || !data) return res.status(503).json({ message: 'Could not clear profile picture.' })
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'user' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: sanitizeUserRow(data) })
       } catch (error) {
         return next(error)
@@ -822,6 +832,7 @@ export function createCatalogWrites({
         }
 
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'user' }).catch(() => {})
         return res.status(201).json({ data: sanitizeUserRow(inserted.data) })
       } catch (error) {
         return next(error)
@@ -879,6 +890,7 @@ export function createCatalogWrites({
           .single()
         if (error || !data) return res.status(503).json({ message: 'Could not update staff account.' })
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'user' }).catch(() => {})
         return res.json({ data: sanitizeUserRow(data) })
       } catch (error) {
         return next(error)
@@ -907,6 +919,7 @@ export function createCatalogWrites({
           .eq('role', 'cashier')
         if (error) return res.status(503).json({ message: 'Could not delete staff account.' })
         readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorDeleteToMysql({ table: 'users', keyCol: 'user_id', keyVal: userId, storeId }).catch(() => {})
         return res.json({ deleted: true })
       } catch (error) {
         return next(error)

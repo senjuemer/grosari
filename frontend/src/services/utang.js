@@ -8,6 +8,7 @@ import { getLocalStockShortages } from './sales'
 import { supabase } from './supabase'
 import { ensureRegisteredStoreDevice, isHostedSyncEnabled } from './sync'
 import { DUPLICATE_GCASH_REFERENCE_MESSAGE, saveStoreCustomer } from './cloudLedgers'
+import { createExpressSyncClient, emitLocalMutation, shouldUseExpressSyncClient } from './expressSyncClient'
 
 function toDbId(value) {
   return toBigIntId(value) ?? value
@@ -186,16 +187,20 @@ export async function createUtang({
   initialPaymentConfirmed = false,
   amountTenderedCentavos = null,
   dueOn = null,
+  notes = '',
   operationId = createSecureUuid(),
   client = supabase,
   allowHosted,
   now = new Date(),
 }) {
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const scope = getLocalScope(user)
   if (!isHostedSyncEnabled({ allowHosted })) {
     throw new Error('Utang sales require an online connection and an active shared database service. Local-only mode cannot keep balances and stock consistent across devices.')
   }
-  if (!isOnline() || !client?.from) {
+  if (!isOnline() || !activeClient?.from) {
     throw new Error('Utang sales require an active internet connection and server confirmation so balances and stock remain consistent across devices.')
   }
 
@@ -263,7 +268,7 @@ export async function createUtang({
     resolvedCustomerName = 'Customer'
   }
 
-  const device = await ensureRegisteredStoreDevice({ user, client, allowHosted: true })
+  const device = await ensureRegisteredStoreDevice({ user, client: activeClient, allowHosted: true })
   const deviceId = device?.deviceId
   if (!isEntityId(deviceId)) {
     throw new Error('Register this device in Store Settings or Sync Center before recording credit sales.')
@@ -284,10 +289,48 @@ export async function createUtang({
 
   let firstSale = null
   let firstPosId = null
+  let utangResData = null
 
+  if (activeClient.isExpressSyncClient) {
+    const { data: rpcData, error: rpcErr } = await activeClient.rpc('complete_sale', {
+      target_store: scope.storeId,
+      device: deviceId,
+      operation: operationId,
+      payload: {
+        items: resolvedItems.map((line) => ({
+          productId: line.productId,
+          unitLabel: line.unitLabel,
+          quantity: line.quantity,
+          conversionFactor: line.conversionFactor,
+          unitPriceCentavos: line.unitPriceCentavos,
+          baseUnitCostCentavos: line.baseCostCentavos,
+        })),
+        payment_method: 'credit',
+        discount_type: discount?.type === 'percent' ? 'percent' : 'fixed',
+        discount: discountPesos,
+        tendered: tenderedPesos,
+        receipt_number: receiptNumber,
+        utang: {
+          customerName: resolvedCustomerName.slice(0, 120),
+          contactNumber: resolvedCustomerContact,
+          address: resolvedCustomerAddress || '',
+          paidAmount: pesosNumber(cleanInitialCentavos),
+          paymentMethod: cleanInitialCentavos > 0 ? cleanMethod : 'cash',
+          referenceNumber: cleanInitialCentavos > 0 && cleanMethod === 'gcash' ? cleanRef : null,
+          dueDate: dueOn || null,
+          notes: notes ? String(notes).slice(0, 300) : null,
+        },
+      },
+    })
+    if (rpcErr || !rpcData?.sale_id) {
+      throw mapCreditSaleError(rpcErr || new Error('Credit sale could not be confirmed by the server.'))
+    }
+    firstSale = { sale_id: rpcData.sale_id, receipt_number: rpcData.receipt_number || receiptNumber }
+    utangResData = rpcData.utang || { utang_id: rpcData.sale_id }
+  } else {
   for (const line of resolvedItems) {
     const pid = toDbId(line.productId)
-    let posQuery = client
+    let posQuery = activeClient
       .from('pos')
       .select('pos_id')
       .eq('store_id', sid)
@@ -296,7 +339,7 @@ export async function createUtang({
     const existingPos = await posQuery.limit(1).maybeSingle()
     let posId = existingPos?.data?.pos_id ?? null
     if (posId == null) {
-      const insertedPos = await client
+      const insertedPos = await activeClient
         .from('pos')
         .insert({ store_id: sid, user_id: uid, product_id: pid })
         .select('pos_id')
@@ -312,7 +355,7 @@ export async function createUtang({
     const baseQty = roundQty(line.quantity * line.conversionFactor)
     const lineTotal = roundMoney(line.quantity * unitPrice)
 
-    const saleRes = await client
+    const saleRes = await activeClient
       .from('sales')
       .insert({
         pos_id: posId,
@@ -344,7 +387,7 @@ export async function createUtang({
     }
     if (!firstSale) firstSale = saleRes.data
 
-    const invRes = await client
+    const invRes = await activeClient
       .from('inventory')
       .select('inventory_id,quantity')
       .eq('store_id', sid)
@@ -352,7 +395,7 @@ export async function createUtang({
       .maybeSingle()
     if (invRes.data) {
       const nextQty = roundQty(Math.max(0, Number(invRes.data.quantity || 0) - baseQty))
-      await client
+      await activeClient
         .from('inventory')
         .update({ quantity: nextQty, updated_at: createdAt })
         .eq('inventory_id', invRes.data.inventory_id)
@@ -361,7 +404,7 @@ export async function createUtang({
   }
 
   const dbContact = toDbPhMobile(resolvedCustomerContact)
-  const utangRes = await client
+  const utangRes = await activeClient
     .from('utang')
     .insert({
       sale_id: firstSale.sale_id,
@@ -385,8 +428,9 @@ export async function createUtang({
   if (utangRes.error || !utangRes.data?.utang_id) {
     throw mapCreditSaleError(utangRes.error || new Error('Utang ledger record could not be confirmed by the server.'))
   }
+  utangResData = utangRes.data
 
-  await client.from('sync').insert({
+  await activeClient.from('sync').insert({
     store_id: sid,
     pos_id: firstPosId,
     entity_type: 'utang',
@@ -394,13 +438,14 @@ export async function createUtang({
     created_at: createdAt,
     synced_at: createdAt,
   }).catch(() => {})
+  }
 
   const creditPrincipalCentavos = totalCentavos - cleanInitialCentavos
 
   const saleRecord = {
     id: firstSale.sale_id,
     serverSaleId: firstSale.sale_id,
-    utangId: utangRes.data.utang_id,
+    utangId: utangResData.utang_id,
     storeId: scope.storeId,
     userId: scope.userId,
     actorId: scope.userId,
@@ -414,7 +459,7 @@ export async function createUtang({
     paymentMethod: 'credit',
     amountReceivedCentavos: effectiveTenderedCentavos,
     changeCentavos,
-    customerId: String(utangRes.data.utang_id),
+    customerId: String(utangResData.utang_id),
     customerName: resolvedCustomerName || 'Customer',
     initialPaymentCentavos: cleanInitialCentavos,
     initialPaymentMethod: cleanInitialCentavos > 0 ? cleanMethod : null,
@@ -428,6 +473,7 @@ export async function createUtang({
   }
 
   await applyLocalSaleMirror({ scope, saleRecord, deductions })
+  emitLocalMutation('utang')
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('grosari:sync-completed'))
   }
@@ -449,11 +495,14 @@ export async function recordUtangPayment({
   allowHosted,
   now = new Date(),
 }) {
+  const activeClient = shouldUseExpressSyncClient(client, supabase)
+    ? createExpressSyncClient({ user })
+    : client
   const scope = getLocalScope(user)
   if (!isHostedSyncEnabled({ allowHosted })) {
     throw new Error('Utang payments require an online connection and an active shared database service. Local-only mode cannot keep balances consistent across devices.')
   }
-  if (!isOnline() || !client?.from) {
+  if (!isOnline() || !activeClient?.from) {
     throw new Error('Utang payments require an active internet connection and server confirmation so balances cannot diverge across devices.')
   }
   const targetUtangId = utangId ?? (isEntityId(customerId) ? customerId : null)
@@ -472,7 +521,7 @@ export async function recordUtangPayment({
     throw new Error('Enter and confirm the GCash reference number before collecting payment.')
   }
 
-  const device = await ensureRegisteredStoreDevice({ user, client, allowHosted: true })
+  const device = await ensureRegisteredStoreDevice({ user, client: activeClient, allowHosted: true })
   const deviceId = device?.deviceId
   if (!isEntityId(deviceId)) {
     throw new Error('Register this device before recording Utang payments.')
@@ -481,7 +530,7 @@ export async function recordUtangPayment({
   const sid = toDbId(scope.storeId)
   const createdAt = (now instanceof Date ? now : new Date(now)).toISOString()
 
-  let query = client
+  let query = activeClient
     .from('utang')
     .select('utang_id,sale_id,customer_name,contact_number,principal_amount,paid_amount,status,sales!inner(sale_id,pos_id,pos!inner(store_id))')
     .eq('sales.pos.store_id', sid)
@@ -529,7 +578,7 @@ export async function recordUtangPayment({
     const nextStatus = nextPaidCentavos >= principalCentavos ? 'paid' : 'partial'
     remainingToApply -= appliedCentavos
 
-    const { data: updated, error: updateError } = await client
+    const { data: updated, error: updateError } = await activeClient
       .from('utang')
       .update({
         paid_amount: pesosNumber(nextPaidCentavos),
@@ -555,7 +604,7 @@ export async function recordUtangPayment({
     throw mapCollectCreditError(new Error('Utang payment could not be confirmed by the server.'))
   }
 
-  await client.from('sync').insert({
+  await activeClient.from('sync').insert({
     store_id: sid,
     pos_id: posIdForSync,
     entity_type: 'utang',
@@ -563,6 +612,7 @@ export async function recordUtangPayment({
     created_at: createdAt,
     synced_at: createdAt,
   }).catch(() => {})
+  emitLocalMutation('utang')
 
   const remainingOutstandingCentavos = Math.max(0, totalOutstandingCentavos - amountCentavos)
   const paymentId = lastUpdated.utang_id

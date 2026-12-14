@@ -52,7 +52,75 @@ export {
 
 const VALID_TABLES = new Set(TEN_TABLES)
 const SAFE_COL_RX = /^[a-z_][a-z0-9_]*$/i
-const RESERVED_COLS = new Set(['option'])
+
+export const TABLE_PK = Object.freeze({
+  users: 'user_id',
+  store: 'store_id',
+  products: 'product_id',
+  pos: 'pos_id',
+  inventory: 'inventory_id',
+  sales: 'sale_id',
+  utang: 'utang_id',
+  gcash: 'gcash_id',
+  eload: 'eload_id',
+  sync: 'sync_id',
+})
+
+export const TABLE_COLUMNS = Object.freeze({
+  users: [
+    'user_id', 'store_id', 'username', 'email', 'mobile_number',
+    'first_name', 'last_name', 'profile_picture', 'role', 'status',
+    'pin_hash_hex', 'password_hash', 'created_at', 'updated_at',
+  ],
+  store: [
+    'store_id', 'user_id', 'store_name', 'owner_name', 'business_type',
+    'address', 'contact_number', 'receipt_message', 'gcash_account_name',
+    'gcash_qr_path', 'timezone', 'currency', 'created_at', 'updated_at',
+  ],
+  products: [
+    'product_id', 'store_id', 'category', 'sku', 'name', 'description',
+    'unit_code', 'unit_label', 'conversion_factor', 'purchase_cost',
+    'selling_price', 'barcode', 'is_default', 'image_path', 'supplier',
+    'expiration_date', 'created_at', 'updated_at',
+  ],
+  pos: ['pos_id', 'store_id', 'user_id', 'product_id'],
+  inventory: ['inventory_id', 'product_id', 'store_id', 'quantity', 'reorder_level', 'updated_at'],
+  sales: [
+    'sale_id', 'pos_id', 'receipt_number', 'product_name_snapshot',
+    'unit_label_snapshot', 'quantity', 'conversion_factor', 'base_quantity',
+    'unit_price', 'base_unit_cost_snapshot', 'line_total', 'subtotal',
+    'discount_type', 'discount_amount', 'total_amount', 'amount_tendered',
+    'change_amount', 'payment_method', 'gcash_reference', 'status', 'created_at',
+  ],
+  utang: [
+    'utang_id', 'sale_id', 'customer_name', 'contact_number', 'address',
+    'credit_limit', 'principal_amount', 'paid_amount', 'payment_amount',
+    'payment_method', 'reference_number', 'paid_at', 'status', 'due_date',
+    'notes', 'created_at', 'updated_at',
+  ],
+  gcash: [
+    'gcash_id', 'option', 'customer_name', 'mobile_number',
+    'principal_amount', 'service_fee', 'reference_number', 'occurred_at', 'created_at',
+  ],
+  eload: [
+    'eload_id', 'network', 'mobile_number', 'promo_name', 'load_amount',
+    'cost', 'service_fee', 'reference_number', 'created_at',
+  ],
+  sync: ['sync_id', 'store_id', 'pos_id', 'entity_type', 'status', 'created_at', 'synced_at'],
+})
+
+const NUMERIC_COLS = new Set([
+  'conversion_factor', 'purchase_cost', 'selling_price', 'quantity',
+  'reorder_level', 'base_quantity', 'unit_price', 'base_unit_cost_snapshot',
+  'line_total', 'subtotal', 'discount_amount', 'total_amount',
+  'amount_tendered', 'change_amount', 'credit_limit', 'principal_amount',
+  'paid_amount', 'payment_amount', 'service_fee', 'load_amount', 'cost',
+])
+
+const ID_COLS = new Set([
+  'user_id', 'store_id', 'product_id', 'pos_id', 'inventory_id',
+  'sale_id', 'utang_id', 'gcash_id', 'eload_id', 'sync_id',
+])
 
 function quoteIdent(col) {
   const clean = String(col || '').trim()
@@ -110,6 +178,132 @@ export function isSupabaseUnreachableError(error) {
     return true
   }
   return /fetch failed|networkerror|network request failed|timed out|enotfound|econnrefused|service unavailable|bad gateway|gateway timeout/i.test(msg)
+}
+
+export function isMysqlUnavailableError(error) {
+  if (!error) return false
+  const code = String(error.code || '')
+  const msg = String(error.message || '')
+  if ([
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'ETIMEDOUT',
+    'EHOSTUNREACH',
+    'ECONNRESET',
+    'PROTOCOL_CONNECTION_LOST',
+    'PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR',
+    'ER_ACCESS_DENIED_ERROR',
+    'ER_BAD_DB_ERROR',
+    'POOL_CLOSED',
+  ].includes(code)) {
+    return true
+  }
+  return /connect econnrefused|cannot enqueue.*after fatal error|pool is closed|unknown database|access denied for user/i.test(msg)
+}
+
+export function coerceMysqlColumnValue(table, col, val) {
+  if (val === undefined) return null
+  if (val === null) {
+    if (table === 'products' && col === 'is_default') return 1
+    return null
+  }
+  if (col.endsWith('_at')) {
+    return toMysqlDateTime(val)
+  }
+  if (col === 'expiration_date' || col === 'due_date') {
+    return toMysqlDate(val)
+  }
+  if (table === 'products' && col === 'barcode') {
+    const clean = String(val).trim()
+    return clean ? clean : null
+  }
+  if (table === 'products' && col === 'is_default') {
+    return val ? 1 : 0
+  }
+  if (ID_COLS.has(col)) {
+    return dbId(val)
+  }
+  if (col === 'mobile_number' || col === 'contact_number') {
+    const digits = String(val).replace(/\D/g, '')
+    if (!digits) return null
+    const num = Number(digits)
+    return Number.isSafeInteger(num) ? num : val
+  }
+  if (NUMERIC_COLS.has(col)) {
+    const num = Number(val)
+    return Number.isFinite(num) ? num : null
+  }
+  return val
+}
+
+/**
+ * Idempotently upserts rows from Supabase (or secondary sync) into local MySQL
+ * preserving exact primary keys and backticking reserved identifiers (`option`).
+ * Never executes DDL.
+ */
+export async function upsertMysqlRows(poolOrConn, table, rows, { preserveStoreId = true } = {}) {
+  if (!VALID_TABLES.has(table)) {
+    throw Object.assign(new Error(`Unsupported table: ${table}`), { code: 'INVALID_TABLE' })
+  }
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { upserted: 0, errors: [] }
+  }
+  const allowedCols = TABLE_COLUMNS[table]
+  const pkCol = TABLE_PK[table]
+  let upserted = 0
+  const errors = []
+
+  for (const rawRow of rows) {
+    if (!rawRow || typeof rawRow !== 'object') continue
+    const cols = allowedCols.filter((c) => c in rawRow && rawRow[c] !== undefined)
+    if (!cols.includes(pkCol)) continue
+
+    const effectiveCols = (table === 'users' && !preserveStoreId && !cols.includes('store_id'))
+      ? [...cols, 'store_id']
+      : cols
+
+    const buildParams = (overrideMobileZero = false) =>
+      effectiveCols.map((c) => {
+        if (table === 'users' && !preserveStoreId && c === 'store_id') return null
+        if (table === 'users' && c === 'mobile_number' && overrideMobileZero) return 0
+        return coerceMysqlColumnValue(table, c, rawRow[c])
+      })
+
+    const updateCols = effectiveCols.filter((c) => (
+      c !== pkCol
+      && !(table === 'users' && !preserveStoreId && c === 'store_id')
+    ))
+    const colList = effectiveCols.map(quoteIdent).join(', ')
+    const placeholders = effectiveCols.map(() => '?').join(', ')
+    const updateClause = updateCols.length > 0
+      ? updateCols.map((c) => `${quoteIdent(c)} = VALUES(${quoteIdent(c)})`).join(', ')
+      : `${quoteIdent(pkCol)} = VALUES(${quoteIdent(pkCol)})`
+    const sql = `INSERT INTO \`${table}\` (${colList}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updateClause}`
+
+    try {
+      await poolOrConn.query(sql, buildParams(false))
+      upserted += 1
+    } catch (err) {
+      if (table === 'users' && (err?.code === 'ER_BAD_NULL_ERROR' || /mobile_number.*cannot be null/i.test(String(err?.message || '')))) {
+        try {
+          await poolOrConn.query(sql, buildParams(true))
+          upserted += 1
+          continue
+        } catch (retryErr) {
+          if (retryErr?.code === 'ER_DUP_ENTRY') continue
+          errors.push({ table, pk: rawRow[pkCol], code: retryErr?.code || 'MYSQL_UPSERT_FAILED', message: retryErr?.message })
+          continue
+        }
+      }
+      if (err?.code === 'ER_DUP_ENTRY') {
+        // Unique constraint on secondary index (e.g. reference_number or barcode) already synced cleanly
+        continue
+      }
+      errors.push({ table, pk: rawRow[pkCol], code: err?.code || 'MYSQL_UPSERT_FAILED', message: err?.message })
+    }
+  }
+
+  return { upserted, errors }
 }
 
 export function createMysqlDatabasePool(databaseConfig, { createPoolImpl = mysql.createPool } = {}) {
@@ -701,41 +895,30 @@ export function createMysql10TableClient({ pool, defaultSyncStatus = 'pending' }
 
       const execute = async () => {
         try {
-          if (state.op === 'insert') {
-            const row = { ...state.insertRow }
-            if (table === 'sync' && !row.status) row.status = defaultSyncStatus
-            if (table === 'sync' && row.status === 'pending') row.synced_at = null
-            const cols = Object.keys(row)
-            const params = cols.map((c) => {
-              const v = row[c]
-              if (c.endsWith('_at') && v != null) return toMysqlDateTime(v)
-              if (['expiration_date', 'due_date'].includes(c)) return toMysqlDate(v)
-              return v === undefined ? null : v
-            })
-            const sql = `INSERT INTO \`${table}\` (${cols.map(quoteIdent).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
-            const [res] = await pool.query(sql, params)
-            const pkCol = table === 'users'
-              ? 'user_id'
-              : table === 'store'
-                ? 'store_id'
-                : table === 'products'
-                  ? 'product_id'
-                  : table === 'pos'
-                    ? 'pos_id'
-                    : table === 'inventory'
-                      ? 'inventory_id'
-                      : table === 'sales'
-                        ? 'sale_id'
-                        : table === 'utang'
-                          ? 'utang_id'
-                          : table === 'gcash'
-                            ? 'gcash_id'
-                            : table === 'eload'
-                              ? 'eload_id'
-                              : 'sync_id'
-            const inserted = { [pkCol]: res.insertId, ...row }
+          if (state.op === 'insert' || state.op === 'upsert') {
+            const incomingList = Array.isArray(state.insertRow) ? state.insertRow : [state.insertRow]
+            const results = []
+            const pkCol = TABLE_PK[table]
+            for (const item of incomingList) {
+              const row = { ...item }
+              if (table === 'sync' && !row.status) row.status = defaultSyncStatus
+              if (table === 'sync' && row.status === 'pending') row.synced_at = null
+              const cols = Object.keys(row)
+              const params = cols.map((c) => coerceMysqlColumnValue(table, c, row[c]))
+              let sql = `INSERT INTO \`${table}\` (${cols.map(quoteIdent).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
+              if (state.op === 'upsert') {
+                const updateCols = cols.filter((c) => c !== pkCol)
+                const updateClause = updateCols.length > 0
+                  ? updateCols.map((c) => `${quoteIdent(c)} = VALUES(${quoteIdent(c)})`).join(', ')
+                  : `${quoteIdent(pkCol)} = VALUES(${quoteIdent(pkCol)})`
+                sql += ` ON DUPLICATE KEY UPDATE ${updateClause}`
+              }
+              const [res] = await pool.query(sql, params)
+              const resolvedPk = row[pkCol] != null ? row[pkCol] : res.insertId
+              results.push({ [pkCol]: resolvedPk, ...row })
+            }
             return {
-              data: (state.wantSingle || state.wantMaybeSingle) ? inserted : [inserted],
+              data: (state.wantSingle || state.wantMaybeSingle) ? (results[0] || null) : results,
               error: null,
             }
           }
@@ -895,6 +1078,11 @@ export function createMysql10TableClient({ pool, defaultSyncStatus = 'pending' }
         },
         insert(row) {
           state.op = 'insert'
+          state.insertRow = row
+          return builder
+        },
+        upsert(row) {
+          state.op = 'upsert'
           state.insertRow = row
           return builder
         },
