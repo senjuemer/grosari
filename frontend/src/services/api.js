@@ -1,3 +1,5 @@
+import { resolveApiBaseUrl } from './apiBaseUrl.js'
+
 function cleanPath(path) {
   if (typeof path !== 'string' || !path.startsWith('/')) {
     throw new TypeError('API paths must be absolute paths beginning with /.')
@@ -23,13 +25,13 @@ export function normalizeApiOrigin(value) {
   return parsed.origin
 }
 
-export function apiUrl(path, apiOrigin = import.meta.env.VITE_API_URL) {
+export function apiUrl(path, apiOrigin = resolveApiBaseUrl()) {
   const normalizedPath = cleanPath(path)
   const origin = normalizeApiOrigin(apiOrigin)
   return origin ? `${origin}${normalizedPath}` : normalizedPath
 }
 
-export function apiRequest(path, options = {}, apiOrigin = import.meta.env.VITE_API_URL) {
+export function apiRequest(path, options = {}, apiOrigin = resolveApiBaseUrl()) {
   return fetch(apiUrl(path, apiOrigin), options)
 }
 

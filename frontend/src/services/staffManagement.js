@@ -10,11 +10,8 @@ import {
 import { derivePasswordVerifier, getApiSessionToken } from './mobilePinAuth'
 import { isValidPassword, normalizeUsername } from '../utils/authCredentials'
 import { buildFullName, formatFullName, normalizeNamePart } from '../utils/name'
+import { buildApiUrl } from './apiBaseUrl'
 import { isLocalOnlyMode, supabase } from './supabase'
-
-function getApiBaseUrl() {
-  return String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
-}
 
 async function resolveStaffToken() {
   try {
@@ -31,7 +28,7 @@ async function staffApiRequest(path, { method = 'GET', body = null, fetchImpl = 
   if (!token) {
     throw new Error('Your session has expired. Sign in again to manage staff.')
   }
-  const response = await fetchImpl(`${getApiBaseUrl()}/api${path}`, {
+  const response = await fetchImpl(buildApiUrl(`/api${path}`), {
     method,
     headers: {
       Accept: 'application/json',

@@ -1,4 +1,5 @@
 import { apiUrl } from './api'
+import { resolveApiBaseUrl } from './apiBaseUrl'
 import { supabase } from './supabase'
 
 const PROCESSED_SCANS_PREFIX = 'grosari:processed-scan-ids:v2:'
@@ -95,7 +96,7 @@ async function resolveAccessToken(getAccessToken) {
   throw new Error('Your session is missing or expired. Sign in again.')
 }
 
-export function resolveScannerUrl(storeId, subpath, apiOrigin = import.meta.env.VITE_API_URL) {
+export function resolveScannerUrl(storeId, subpath, apiOrigin = resolveApiBaseUrl()) {
   if (typeof storeId !== 'string' || !storeId.trim()) {
     throw new Error('An active store is required for scanner relay requests.')
   }
@@ -106,7 +107,7 @@ export function resolveScannerUrl(storeId, subpath, apiOrigin = import.meta.env.
 async function relayRequest(
   storeId,
   subpath,
-  { method = 'GET', body, timeoutMs = 4500, getAccessToken, apiOrigin = import.meta.env.VITE_API_URL, fetchImpl = globalThis.fetch } = {},
+  { method = 'GET', body, timeoutMs = 4500, getAccessToken, apiOrigin = resolveApiBaseUrl(), fetchImpl = globalThis.fetch } = {},
 ) {
   const token = await resolveAccessToken(getAccessToken)
   const controller = new AbortController()
@@ -167,7 +168,7 @@ export async function sendPhoneScan({ storeId, scanId = null, barcode = null, co
 }
 
 export function subscribeToPhoneScans(
-  { storeId, getAccessToken, apiOrigin = import.meta.env.VITE_API_URL, fetchImpl = globalThis.fetch, pollIntervalMs = POLL_INTERVAL_MS } = {},
+  { storeId, getAccessToken, apiOrigin = resolveApiBaseUrl(), fetchImpl = globalThis.fetch, pollIntervalMs = POLL_INTERVAL_MS } = {},
   onScan,
   onStatusChange = null,
 ) {

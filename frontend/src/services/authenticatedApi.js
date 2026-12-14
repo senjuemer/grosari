@@ -1,4 +1,5 @@
 import { apiUrl, normalizeApiOrigin } from './api.js'
+import { resolveApiBaseUrl } from './apiBaseUrl.js'
 
 export class SupabaseSessionExpiredError extends Error {
   constructor() {
@@ -26,7 +27,7 @@ function hasAuthorizationHeader(headers) {
   return Object.keys(headers || {}).some((name) => name.toLowerCase() === 'authorization')
 }
 
-export function createAuthenticatedApiClient({ getAccessToken, apiOrigin, fetchImpl = globalThis.fetch } = {}) {
+export function createAuthenticatedApiClient({ getAccessToken, apiOrigin = resolveApiBaseUrl(), fetchImpl = globalThis.fetch } = {}) {
   if (typeof getAccessToken !== 'function') throw new TypeError('A Supabase session access-token provider is required.')
   if (typeof fetchImpl !== 'function') throw new TypeError('A fetch implementation is required.')
   const trustedOrigin = normalizeApiOrigin(apiOrigin)

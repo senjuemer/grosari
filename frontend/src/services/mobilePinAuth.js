@@ -7,6 +7,7 @@ import {
   normalizeUsername,
 } from '../utils/authCredentials'
 import { buildFullName, formatFullName, normalizeNamePart } from '../utils/name'
+import { buildApiUrl } from './apiBaseUrl'
 
 export const LOCKOUT_MAX_ATTEMPTS = 5
 export const LOCKOUT_DURATION_MS = 3 * 60_000
@@ -49,10 +50,6 @@ export function clearApiSessionToken() {
   setApiSessionToken('')
 }
 
-function getApiBaseUrl() {
-  return String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
-}
-
 function createRequestSignal(timeoutMs = AUTH_REQUEST_TIMEOUT_MS) {
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
     return AbortSignal.timeout(timeoutMs)
@@ -75,7 +72,7 @@ async function parseErrorMessage(response, fallbackMessage) {
  * when Render wakes up from idle sleep.
  */
 async function authFetchWithColdStartWakeup(path, init = {}, { fetchImpl = globalThis.fetch, onStatusChange = null } = {}) {
-  const url = `${getApiBaseUrl()}${path}`
+  const url = buildApiUrl(path)
   let hintTimer = null
   if (typeof onStatusChange === 'function' && import.meta.env?.MODE !== 'test') {
     hintTimer = setTimeout(() => {
@@ -91,7 +88,7 @@ async function authFetchWithColdStartWakeup(path, init = {}, { fetchImpl = globa
       })
     } catch {
       onStatusChange?.('Connecting to server... this may take up to 50s on first load')
-      await fetchImpl(`${getApiBaseUrl()}/api/health`, {
+      await fetchImpl(buildApiUrl('/api/health'), {
         method: 'GET',
         signal: createRequestSignal(55_000),
       }).catch(() => null)
@@ -288,7 +285,7 @@ async function reportLoginAttemptToBackend({ username, deviceId, success, fetchI
     return { unreachable: true }
   }
   try {
-    const response = await fetchImpl(`${getApiBaseUrl()}/api/auth/attempt`, {
+    const response = await fetchImpl(buildApiUrl('/api/auth/attempt'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, deviceId, success }),
@@ -316,7 +313,7 @@ export async function syncBackendLoginLockout({ username, deviceId = getAuthDevi
   }
   try {
     const params = new URLSearchParams({ username: normalized, deviceId })
-    const response = await fetchImpl(`${getApiBaseUrl()}/api/auth/lockout?${params.toString()}`, {
+    const response = await fetchImpl(buildApiUrl(`/api/auth/lockout?${params.toString()}`), {
       method: 'GET',
       headers: { 'Content-Type': 'application/json' },
     })

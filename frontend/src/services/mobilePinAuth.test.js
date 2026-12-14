@@ -36,6 +36,7 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
   })
 
   afterEach(async () => {
+    vi.unstubAllGlobals()
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
     if (typeof localStorage !== 'undefined') localStorage.clear()
@@ -118,6 +119,7 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
 
   it('surfaces exact backend signup error messages, wakes sleeping server on network timeout, and completes 3-step email reset', async () => {
     vi.stubEnv('VITE_LOCAL_ONLY', 'false')
+    vi.stubEnv('VITE_API_BASE_URL', '')
     vi.stubEnv('VITE_API_URL', 'https://api.example.test')
 
     // Exact 409 error surfaced without generic masking
@@ -269,5 +271,53 @@ describe('username, email & password auth offline PBKDF2, cold-start wakeup & Gm
       lastName: 'Santos',
       email: 'new@grosari.ph',
     })
+  })
+
+  it('normalizes VITE_API_BASE_URL and falls back to Render on grosari.vercel.app', async () => {
+    vi.stubEnv('VITE_LOCAL_ONLY', 'false')
+    vi.stubEnv('VITE_API_URL', '')
+    vi.stubEnv('VITE_API_BASE_URL', 'https://grosari-backend.onrender.com/api/')
+
+    const urls = []
+    const fetchMock = vi.fn(async (url) => {
+      urls.push(url)
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          user: { user_id: 55, store_id: 66, username: 'verceluser1', email: 'v@grosari.ph', role: 'owner', status: 'active' },
+          store: { store_id: 66, store_name: 'Vercel Store' },
+          token: 'tok-55',
+        }),
+      }
+    })
+
+    await signUpWithUsernamePassword({
+      storeName: 'Vercel Store',
+      firstName: 'Ana',
+      lastName: 'Reyes',
+      username: 'verceluser1',
+      email: 'v@grosari.ph',
+      password: 'StorePass1',
+      fetchImpl: fetchMock,
+    })
+
+    vi.stubEnv('VITE_API_BASE_URL', '')
+    vi.stubEnv('VITE_API_URL', '')
+    vi.stubGlobal('location', { ...window.location, hostname: 'grosari.vercel.app' })
+    await signUpWithUsernamePassword({
+      storeName: 'Vercel Store 2',
+      firstName: 'Ana',
+      lastName: 'Reyes',
+      username: 'verceluser2',
+      email: 'v2@grosari.ph',
+      password: 'StorePass1',
+      fetchImpl: fetchMock,
+    })
+
+    expect(urls).toEqual([
+      'https://grosari-backend.onrender.com/api/auth/signup',
+      'https://grosari-backend.onrender.com/api/auth/signup',
+    ])
   })
 })

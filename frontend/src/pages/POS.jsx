@@ -12,6 +12,7 @@ import { toMilli } from '../services/stockValidation'
 import { getPrinterPaperWidthSetting } from '../utils/storeSettings'
 import { useStoreProfile } from '../services/storeProfile'
 import { useAuth } from '../context/AuthContext'
+import { resolveApiBaseUrl } from '../services/apiBaseUrl'
 import { subscribeToPhoneScans } from '../services/scannerRelay'
 
 const BarcodeScanner = lazy(() => import('../components/pos/BarcodeScanner'))
@@ -92,7 +93,7 @@ export default function POS() {
 
   useEffect(() => {
     if (!user?.storeId || typeof getAccessToken !== 'function' || checkoutOpen || heldOpen || receipt) return undefined
-    if (!import.meta.env.VITE_API_URL && !import.meta.env.DEV) return undefined
+    if (!resolveApiBaseUrl() && !import.meta.env.DEV) return undefined
     return subscribeToPhoneScans(
       { storeId: user.storeId, getAccessToken },
       (event) => {
