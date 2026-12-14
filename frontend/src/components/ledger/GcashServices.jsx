@@ -49,7 +49,11 @@ export default function GcashServices() {
     void loadRecords()
     const onSync = () => { void loadRecords() }
     window.addEventListener('grosari:sync-completed', onSync)
-    return () => { window.removeEventListener('grosari:sync-completed', onSync) }
+    window.addEventListener('grosari:remote-sync', onSync)
+    return () => {
+      window.removeEventListener('grosari:sync-completed', onSync)
+      window.removeEventListener('grosari:remote-sync', onSync)
+    }
   }, [loadRecords])
 
   const duplicateReferenceMatch = useMemo(() => {

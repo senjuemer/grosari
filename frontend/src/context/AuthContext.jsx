@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { supabase } from '../services/supabase'
 import { buildApiUrl } from '../services/apiBaseUrl'
+import { bootstrapStoreFromCloud } from '../services/storeBootstrap'
 import { toBigIntId } from '../database/deviceIdentity'
 import { fromDbPhMobile } from '../utils/phMobile'
 import { formatFullName, normalizeNamePart } from '../utils/name'
@@ -163,16 +164,22 @@ export function AuthProvider({ children }) {
       const { data, error } = await supabase.auth.getUser()
 
       if (error) {
+        const errStatus = error?.status ?? error?.response?.status ?? 0
         // A missing or expired session is not a server failure.
         if (
-          error.status === 401 ||
-          error.status === 403 ||
+          errStatus === 401 ||
+          errStatus === 403 ||
           /auth session missing|session.*missing|invalid.*refresh token/i.test(
             error.message || ''
           )
         ) {
           const offlineUser = readOfflineSession()
-          if (currentRequest === requestId.current) setUser(offlineUser || null)
+          if (currentRequest === requestId.current) {
+            setUser(offlineUser || null)
+            if (offlineUser?.storeId && getApiSessionToken()) {
+              void bootstrapStoreFromCloud({ user: offlineUser }).catch(() => {})
+            }
+          }
           return offlineUser || undefined
         }
 
@@ -248,6 +255,7 @@ export function AuthProvider({ children }) {
         const displayName = formatFullName({ firstName, lastName }) || serverUser.username
         const nextUsername = serverUser.username ? String(serverUser.username).toLowerCase() : null
         const nextAvatarPath = serverUser.profile_picture ?? payload.avatarPath ?? null
+        const nextAvatarUrl = payload.avatarUrl ?? serverUser.avatarUrl ?? null
         const nextSecurityQuestion = serverUser.security_question ?? null
         setUser((current) => {
           if (!current || String(current.id) !== String(serverUser.user_id ?? current.id)) return current
@@ -257,6 +265,7 @@ export function AuthProvider({ children }) {
             && current.displayName === displayName
             && current.username === nextUsername
             && (current.avatarPath ?? null) === nextAvatarPath
+            && (current.avatarUrl ?? null) === nextAvatarUrl
             && (current.securityQuestion ?? null) === nextSecurityQuestion
           ) {
             return current
@@ -268,6 +277,8 @@ export function AuthProvider({ children }) {
             displayName,
             ...(nextUsername ? { username: nextUsername } : {}),
             avatarPath: nextAvatarPath,
+            profile_picture: nextAvatarPath,
+            avatarUrl: nextAvatarUrl,
             ...(nextSecurityQuestion !== null ? { securityQuestion: nextSecurityQuestion } : {}),
           }
           writeOfflineSession(updated)
@@ -304,6 +315,9 @@ export function AuthProvider({ children }) {
     if (currentRequest !== requestId.current) throw new Error('Your session changed. Sign in again.')
     writeOfflineSession(outcome.user)
     setUser(outcome.user)
+    if (outcome.user?.storeId) {
+      await bootstrapStoreFromCloud({ user: outcome.user }).catch(() => {})
+    }
     return outcome.user
   }, [])
 
@@ -315,6 +329,9 @@ export function AuthProvider({ children }) {
     const createdUser = outcome?.user || outcome
     writeOfflineSession(createdUser?.id && createdUser?.storeId ? createdUser : null)
     setUser(createdUser)
+    if (createdUser?.storeId) {
+      await bootstrapStoreFromCloud({ user: createdUser }).catch(() => {})
+    }
     return createdUser
   }, [])
 
@@ -368,7 +385,9 @@ export function AuthProvider({ children }) {
       ...(typeof updates.username === 'string' ? { username: updates.username } : {}),
       ...(typeof updates.securityQuestion === 'string' ? { securityQuestion: updates.securityQuestion } : {}),
       ...(typeof updates.mobileNumber === 'string' ? { mobileNumber: updates.mobileNumber } : {}),
-      ...(typeof updates.avatarPath === 'string' || updates.avatarPath === null ? { avatarPath: updates.avatarPath } : {}),
+      ...(typeof updates.avatarPath === 'string' || updates.avatarPath === null ? { avatarPath: updates.avatarPath, profile_picture: updates.avatarPath } : {}),
+      ...(typeof updates.profile_picture === 'string' || updates.profile_picture === null ? { profile_picture: updates.profile_picture, avatarPath: updates.profile_picture } : {}),
+      ...(typeof updates.avatarUrl === 'string' || updates.avatarUrl === null ? { avatarUrl: updates.avatarUrl } : {}),
     }
     writeOfflineSession(updatedUser)
     setUser(updatedUser)

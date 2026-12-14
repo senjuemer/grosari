@@ -82,7 +82,7 @@ export default function AppShell() {
     let active = true
     const scheduleNextSync = () => {
       if (periodicTimerRef.current) clearTimeout(periodicTimerRef.current)
-      const delayMs = Math.min(160_000, 20_000 * (2 ** backoffFailuresRef.current))
+      const delayMs = Math.min(160_000, 15_000 * (2 ** backoffFailuresRef.current))
       periodicTimerRef.current = setTimeout(async () => {
         if (!active) return
         if (navigator.onLine && isHostedSyncEnabled()) {

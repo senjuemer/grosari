@@ -11,6 +11,16 @@ export const AVATAR_ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/w
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024 // 2 MB uploaded limit
 export const AVATAR_RAW_MAX_BYTES = 15 * 1024 * 1024 // 15 MB pre-compression camera limit
 
+function extractSafeStatus(target) {
+  if (!target || typeof target !== 'object') return 0
+  return Number(target?.status ?? target?.response?.status ?? target?.error?.status ?? 0) || 0
+}
+
+function shouldRouteAvatarThroughExpress(client) {
+  if (shouldUseExpressSyncClient(client, supabase)) return true
+  if (client === supabase && Boolean(getApiSessionToken()) && !isLocalOnlyMode()) return true
+  return false
+}
 export function avatarCacheKey(storeId, userId) {
   return `avatar:${storeId}:${userId}`
 }
@@ -227,9 +237,10 @@ export async function uploadUserAvatar({
 
   let uploadedPath = objectPath
   let returnedAvatarUrl = dataUrl
+  let returnedUser = null
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
   const localOnly = isLocalOnlyMode()
-  const useExpress = !localOnly && isOnline && shouldUseExpressSyncClient(client, supabase)
+  const useExpress = !localOnly && isOnline && shouldRouteAvatarThroughExpress(client)
 
   if (useExpress) {
     if (!dataUrl) throw new Error('Could not read the selected image file.')
@@ -239,44 +250,84 @@ export async function uploadUserAvatar({
     const endpoint = isSelf
       ? '/api/auth/profile/avatar'
       : `/api/stores/${encodeURIComponent(user.storeId)}/users/${encodeURIComponent(subjectId)}/avatar`
-    const response = await fetchImpl(buildApiUrl(endpoint), {
-      method: 'POST',
-      credentials: 'omit',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        imageDataUrl: dataUrl,
-        ...(previousAvatarPath ? { previousAvatarPath } : {}),
-      }),
-    })
-    const payload = await response.json().catch(() => ({}))
+    let response
+    try {
+      response = await fetchImpl(buildApiUrl(endpoint), {
+        method: 'POST',
+        credentials: 'omit',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          imageDataUrl: dataUrl,
+          dataUrl,
+          fileName: file.name || `avatar.${extFromMime(effectiveMime)}`,
+          mimeType: effectiveMime,
+          ...(previousAvatarPath ? { previousAvatarPath } : {}),
+        }),
+      })
+    } catch (networkErr) {
+      const errStatus = extractSafeStatus(networkErr)
+      throw new Error(
+        networkErr?.message
+        || (errStatus ? `Could not upload profile picture (${errStatus}).` : 'Could not reach server to upload profile picture.'),
+      )
+    }
+
+    const responseStatus = extractSafeStatus(response)
+    if (!response || typeof response.ok !== 'boolean') {
+      throw new Error(
+        response?.error?.message
+        || response?.message
+        || (responseStatus ? `Could not upload profile picture (${responseStatus}).` : 'Could not upload profile picture.'),
+      )
+    }
+
+    const payload = typeof response.json === 'function' ? await response.json().catch(() => ({})) : {}
     if (!response.ok) {
-      throw new Error(payload?.message || payload?.error?.message || 'Could not upload profile picture.')
+      throw new Error(
+        payload?.message
+        || payload?.error?.message
+        || (typeof payload?.error === 'string' ? payload.error : '')
+        || `Could not upload profile picture (${responseStatus || 500}).`,
+      )
     }
     uploadedPath = payload?.avatarPath || payload?.data?.profile_picture || payload?.user?.profile_picture || objectPath
     if (payload?.avatarUrl) returnedAvatarUrl = payload.avatarUrl
+    if (payload?.user) {
+      returnedUser = {
+        ...payload.user,
+        profile_picture: uploadedPath,
+        ...(returnedAvatarUrl ? { avatarUrl: returnedAvatarUrl } : {}),
+      }
+    }
   } else if (!localOnly && isOnline && client?.storage) {
     validateAvatarFile(file)
-    const { error: uploadError } = await client.storage
-      .from(AVATAR_BUCKET)
-      .upload(objectPath, file, { contentType: mime, upsert: true })
-    if (uploadError) {
-      throw new Error(uploadError.message || 'Could not upload profile picture.')
+    let uploadRes
+    try {
+      uploadRes = await client.storage
+        .from(AVATAR_BUCKET)
+        .upload(objectPath, file, { contentType: mime, upsert: true })
+    } catch (storageErr) {
+      const errStatus = extractSafeStatus(storageErr)
+      throw new Error(storageErr?.message || (errStatus ? `Could not upload profile picture (${errStatus}).` : 'Could not upload profile picture.'))
+    }
+    if (uploadRes?.error) {
+      throw new Error(uploadRes.error?.message || 'Could not upload profile picture.')
     }
 
     if (typeof client?.from === 'function') {
-      const { error: dbError } = await client
+      const updateRes = await client
         .from('users')
         .update({ profile_picture: objectPath, updated_at: new Date().toISOString() })
         .eq('user_id', toDbId(subjectId))
         .eq('store_id', toDbId(user.storeId))
-      if (dbError) {
+      if (updateRes?.error) {
         // Best-effort cleanup if DB update fails
         await client.storage.from(AVATAR_BUCKET).remove([objectPath]).catch(() => {})
-        throw new Error(dbError.message || 'Could not save profile picture reference.')
+        throw new Error(updateRes.error?.message || 'Could not save profile picture reference.')
       }
     }
 
@@ -314,6 +365,7 @@ export async function uploadUserAvatar({
   return {
     avatarPath: uploadedPath,
     avatarUrl: returnedAvatarUrl || dataUrl,
+    ...(returnedUser ? { user: returnedUser } : {}),
   }
 }
 
@@ -332,27 +384,38 @@ export async function deleteUserAvatar({
 
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
   const localOnly = isLocalOnlyMode()
-  const useExpress = !localOnly && isOnline && shouldUseExpressSyncClient(client, supabase)
+  const useExpress = !localOnly && isOnline && shouldRouteAvatarThroughExpress(client)
 
   if (useExpress) {
     const token = getApiSessionToken()
+    if (!token) throw new Error('Your session has expired. Please sign out and sign in again.')
     const isSelf = String(subjectId) === String(user.id)
     const endpoint = isSelf
       ? '/api/auth/profile/avatar'
       : `/api/stores/${encodeURIComponent(user.storeId)}/users/${encodeURIComponent(subjectId)}/avatar`
-    const response = await fetchImpl(buildApiUrl(endpoint), {
-      method: 'DELETE',
-      credentials: 'omit',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(pathToDelete ? { avatarPath: pathToDelete } : {}),
-    })
-    const payload = await response.json().catch(() => ({}))
+    let response
+    try {
+      response = await fetchImpl(buildApiUrl(endpoint), {
+        method: 'DELETE',
+        credentials: 'omit',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(pathToDelete ? { avatarPath: pathToDelete } : {}),
+      })
+    } catch (networkErr) {
+      const errStatus = extractSafeStatus(networkErr)
+      throw new Error(networkErr?.message || (errStatus ? `Could not remove profile picture (${errStatus}).` : 'Could not reach server.'))
+    }
+    const responseStatus = extractSafeStatus(response)
+    if (!response || typeof response.ok !== 'boolean') {
+      throw new Error(response?.error?.message || response?.message || 'Could not remove profile picture.')
+    }
+    const payload = typeof response.json === 'function' ? await response.json().catch(() => ({})) : {}
     if (!response.ok) {
-      throw new Error(payload?.message || payload?.error?.message || 'Could not remove profile picture.')
+      throw new Error(payload?.message || payload?.error?.message || `Could not remove profile picture (${responseStatus || 500}).`)
     }
   } else if (!localOnly && isOnline && client) {
     if (pathToDelete && client.storage) {
@@ -431,22 +494,22 @@ export function useUserProfile(user, client = supabase) {
     }
 
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
-    if (!isLocalOnlyMode() && isOnline && shouldUseExpressSyncClient(client, supabase)) {
+    if (!isLocalOnlyMode() && isOnline && shouldRouteAvatarThroughExpress(client)) {
       try {
         const response = await fetch(buildApiUrl('/api/auth/profile'), {
           method: 'GET',
           credentials: 'omit',
           headers: { Accept: 'application/json', Authorization: `Bearer ${getApiSessionToken()}` },
         })
-        if (response.ok) {
-          const payload = await response.json().catch(() => ({}))
+        if (response?.ok) {
+          const payload = typeof response.json === 'function' ? await response.json().catch(() => ({})) : {}
           const u = payload?.user
           if (u) {
             const full = formatFullName({ firstName: u.first_name, lastName: u.last_name })
             if (full) nextDisplayName = full
             if (u.username) nextUsername = String(u.username).toLowerCase()
             nextAvatarPath = u.profile_picture ?? payload.avatarPath ?? null
-            if (payload.avatarUrl) nextAvatarUrl = payload.avatarUrl
+            if (payload.avatarUrl || u.avatarUrl) nextAvatarUrl = payload.avatarUrl || u.avatarUrl
           }
         }
       } catch {
@@ -530,3 +593,7 @@ export function useUserProfile(user, client = supabase) {
 
   return { ...profile, refresh }
 }
+
+export const uploadProfileAvatar = uploadUserAvatar
+export const removeProfileAvatar = deleteUserAvatar
+export const resolveAvatarUrl = resolveUserAvatarUrl

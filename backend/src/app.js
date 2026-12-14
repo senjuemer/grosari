@@ -271,6 +271,7 @@ export function createApp(runtimeConfig = config) {
     mysqlPool,
     dualDbSync,
     supabaseClient: runtimeConfig.supabaseAuthClient || null,
+    readCache,
   }))
   app.use('/api/auth', (_request, response) => response.status(503).json({
     message: 'Legacy email/password authentication routes are unavailable and disabled. Use a username and password.',

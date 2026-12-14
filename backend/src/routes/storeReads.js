@@ -457,6 +457,140 @@ export function createStoreReads({
     }
   })
 
+  router.get('/stores/:storeId/bootstrap', authStack.requireSupabaseAuth, authStack.requireStorePermission(store, 'catalog.read'), async (req, res, next) => {
+    try {
+      const { role, storeId } = req.storeAuthorization
+      const uid = req.supabaseAuth.userId
+      const cacheKey = `store:${storeId}:read:bootstrap:${uid}:${role}`
+      const cached = readCache?.get(cacheKey)
+      if (cached) return res.json(cached)
+
+      const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
+      const sid = dbId(storeId)
+      const productCols = role === 'owner' ? OWNER_PRODUCT_FIELDS : CASHIER_PRODUCT_FIELDS
+      const saleCols = role === 'owner' ? OWNER_SALE_FIELDS : CASHIER_SALE_FIELDS
+      const userCols = role === 'owner'
+        ? 'user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,security_question,created_at,updated_at'
+        : 'user_id,store_id,username,first_name,last_name,profile_picture,role,status'
+
+      let salesQuery = client.from('sales').select(saleCols).eq('pos.store_id', sid)
+      if (role === 'cashier') {
+        salesQuery = salesQuery.eq('pos.user_id', dbId(uid))
+      }
+
+      const [
+        storeRes,
+        usersRes,
+        productsRes,
+        inventoryRes,
+        posRes,
+        salesRes,
+        utangRes,
+        gcashRes,
+        eloadRes,
+        syncRes,
+      ] = await Promise.all([
+        client
+          .from('store')
+          .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,gcash_account_name,gcash_qr_path,timezone,currency,created_at,updated_at')
+          .eq('store_id', sid)
+          .maybeSingle(),
+        client
+          .from('users')
+          .select(userCols)
+          .eq('store_id', sid)
+          .order('user_id'),
+        client
+          .from('products')
+          .select(productCols)
+          .eq('store_id', sid)
+          .order('product_id'),
+        client
+          .from('inventory')
+          .select(INVENTORY_FIELDS)
+          .eq('store_id', sid),
+        client
+          .from('pos')
+          .select('pos_id,store_id,user_id,product_id')
+          .eq('store_id', sid),
+        salesQuery.order('sale_id'),
+        client
+          .from('utang')
+          .select('utang_id,sale_id,customer_name,contact_number,address,credit_limit,principal_amount,paid_amount,payment_amount,payment_method,reference_number,paid_at,status,due_date,notes,created_at,updated_at,sales!inner(sale_id,receipt_number,subtotal,discount_amount,total_amount,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,unit_price,line_total,status,created_at,pos!inner(store_id,user_id,product_id))')
+          .eq('sales.pos.store_id', sid)
+          .order('utang_id', { ascending: false }),
+        client
+          .from('gcash')
+          .select('gcash_id,option,customer_name,mobile_number,principal_amount,service_fee,reference_number,occurred_at,created_at')
+          .order('gcash_id', { ascending: false }),
+        client
+          .from('eload')
+          .select('eload_id,network,mobile_number,promo_name,load_amount,cost,service_fee,reference_number,created_at')
+          .order('eload_id', { ascending: false }),
+        client
+          .from('sync')
+          .select('sync_id,store_id,pos_id,entity_type,status,created_at,synced_at')
+          .eq('store_id', sid)
+          .order('sync_id', { ascending: false })
+          .limit(100),
+      ])
+
+      if (
+        storeRes?.error
+        || !storeRes?.data
+        || productsRes?.error
+        || inventoryRes?.error
+        || salesRes?.error
+      ) {
+        return res.status(503).json({ message: 'Store bootstrap data is temporarily unavailable.' })
+      }
+
+      const rawProducts = Array.isArray(productsRes.data) ? productsRes.data : []
+      const rawInventory = Array.isArray(inventoryRes.data) ? inventoryRes.data : []
+      const rawSales = Array.isArray(salesRes.data) ? salesRes.data : []
+      if (
+        rawProducts.some((row) => rowStoreId(row) !== String(storeId))
+        || rawInventory.some((row) => rowStoreId(row) !== String(storeId))
+        || rawSales.some((row) => rowStoreId(row) !== String(storeId) || (role === 'cashier' && rowUserId(row) !== String(uid)))
+      ) {
+        return res.status(503).json({ message: 'Store bootstrap records failed store isolation verification.' })
+      }
+
+      const invByProductId = new Map(rawInventory.map((inv) => [String(inv.product_id), inv]))
+      const gcashQrUrl = storeRes.data.gcash_qr_path
+        ? await createSignedStorageUrl(client, { bucket: GCASH_QR_BUCKET, path: storeRes.data.gcash_qr_path }).catch(() => null)
+        : null
+
+      const payload = {
+        storeId: String(storeId),
+        timezone: storeRes.data.timezone || 'Asia/Manila',
+        syncedAt: new Date().toISOString(),
+        store: sanitizeStoreRow(storeRes.data),
+        gcashQrUrl,
+        users: (!usersRes?.error && Array.isArray(usersRes.data))
+          ? usersRes.data.filter((row) => String(row.store_id) === String(storeId)).map(sanitizeUserRow)
+          : [],
+        products: rawProducts.map((row) => sanitizeProductRow(row, role, invByProductId.get(String(row.product_id)))),
+        inventory: rawInventory,
+        pos: (!posRes?.error && Array.isArray(posRes.data))
+          ? posRes.data.filter((row) => String(row.store_id) === String(storeId))
+          : [],
+        sales: rawSales.map((row) => sanitizeSaleRow(row, role)),
+        utang: (!utangRes?.error && Array.isArray(utangRes.data)) ? utangRes.data.map(sanitizeUtangRow) : [],
+        gcash: (!gcashRes?.error && Array.isArray(gcashRes.data)) ? gcashRes.data.map(sanitizeGcashRow) : [],
+        eload: (!eloadRes?.error && Array.isArray(eloadRes.data)) ? eloadRes.data.map(sanitizeEloadRow) : [],
+        sync: (!syncRes?.error && Array.isArray(syncRes.data)) ? syncRes.data : [],
+      }
+
+      readCache?.set(cacheKey, payload)
+      return res.json(payload)
+    } catch (error) {
+      return next(error)
+    } finally {
+      clearSupabaseRequestContext(req)
+    }
+  })
+
   router.get('/stores/:storeId/sync', authStack.requireSupabaseAuth, authStack.requireStorePermission(store, 'catalog.read'), async (req, res, next) => {
     try {
       const { storeId } = req.storeAuthorization

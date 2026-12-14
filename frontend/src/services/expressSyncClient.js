@@ -33,9 +33,21 @@ async function apiJson(path, { method = 'GET', body = null, fetchImpl = globalTh
       },
       ...(body !== null ? { body: JSON.stringify(body) } : {}),
     })
-    const payload = await response.json().catch(() => ({}))
+    if (!response || typeof response.ok !== 'boolean') {
+      const status = response?.status ?? response?.response?.status ?? 0
+      return {
+        data: null,
+        error: {
+          code: 'NETWORK_ERROR',
+          status,
+          message: response?.error?.message || response?.message || 'No response from server.',
+        },
+      }
+    }
+    const status = response?.status ?? 0
+    const payload = typeof response.json === 'function' ? await response.json().catch(() => ({})) : {}
     if (!response.ok) {
-      if (response.status === 401) {
+      if (status === 401) {
         return {
           data: null,
           error: {
@@ -48,9 +60,9 @@ async function apiJson(path, { method = 'GET', body = null, fetchImpl = globalTh
       return {
         data: null,
         error: {
-          code: payload?.error?.code || payload?.error || (response.status === 409 ? '23505' : 'API_ERROR'),
-          status: response.status,
-          message: payload?.error?.message || payload?.message || `Request failed (${response.status})`,
+          code: payload?.error?.code || payload?.error || (status === 409 ? '23505' : 'API_ERROR'),
+          status,
+          message: payload?.error?.message || payload?.message || `Request failed (${status})`,
         },
       }
     }
@@ -116,6 +128,18 @@ export function createExpressSyncClient({ user, fetchImpl = globalThis.fetch } =
       if (method === 'register_store_device') {
         const deviceId = args.operation || (typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : String(Date.now()))
         return { data: deviceId, error: null }
+      }
+      if (method === 'assert_store_device') {
+        return {
+          data: {
+            status: 'active',
+            store_id: String(args.target_store || storeId || ''),
+            user_id: userId != null ? String(userId) : '',
+            device_id: args.device,
+            role: user?.storeRole || 'owner',
+          },
+          error: null,
+        }
       }
       if (method === 'check_gcash_reference_used') {
         const res = await apiJson(`/api/stores/${encodeURIComponent(args.target_store || storeId)}/gcash`, { fetchImpl })

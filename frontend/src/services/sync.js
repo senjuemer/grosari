@@ -22,6 +22,7 @@ import {
 } from './storeProfile'
 import { flushPendingLedgerRecords } from './cloudLedgers'
 import { flushPendingInventoryOps, pendingInventoryOpCount } from './inventoryOutbox'
+import { bootstrapStoreFromCloud } from './storeBootstrap'
 
 export function isHostedSyncEnabled({ allowHosted } = {}) {
   if (typeof allowHosted === 'boolean') return allowHosted
@@ -258,7 +259,23 @@ export const syncService = Object.freeze({
         activePhase = 'upload'
         await flushPendingInventoryOps({ user, client: syncClient, allowHosted: true }).catch(() => {})
         await engine.resumePending(user)
-        const result = await engine.sync(user)
+        let result
+        if (syncClient.isExpressSyncClient) {
+          const uploaded = await engine.uploadPending(user)
+          activePhase = 'download'
+          emitProgress('download', 'Syncing store snapshot across devices…')
+          const boot = await bootstrapStoreFromCloud({ user, notify: false }).catch(() => ({ hydrated: false }))
+          result = {
+            uploaded,
+            downloaded: {
+              products: boot?.products || 0,
+              transactions: boot?.transactions || 0,
+            },
+            synced: uploaded.filter((event) => event.status === OUTBOX_STATUS.SYNCED).length,
+          }
+        } else {
+          result = await engine.sync(user)
+        }
         activePhase = 'settings'
         emitProgress('settings', 'Refreshing store settings and staff profiles…')
         const flushRes = await flushPendingStoreProfileSync({ user, client: syncClient, allowHosted: true }).catch(() => ({ status: 'pending' }))
@@ -268,6 +285,9 @@ export const syncService = Object.freeze({
         await hydrateStoreProductImages({ user, client: syncClient }).catch(() => {})
         if (syncClient.isExpressSyncClient || client === supabase) {
           await triggerBackendDualDbSync(scope.storeId).catch(() => {})
+          if (syncClient.isExpressSyncClient) {
+            await bootstrapStoreFromCloud({ user, notify: false }).catch(() => {})
+          }
         }
         return { device, result, settingsStatus: flushRes?.status || 'clean' }
       }

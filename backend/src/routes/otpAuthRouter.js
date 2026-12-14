@@ -138,6 +138,7 @@ export function createOtpAuthRouter(
     mysqlPool = null,
     dbClient: dbClientOverride = null,
     dualDbSync = null,
+    readCache = null,
   } = {},
 ) {
   const router = Router()
@@ -417,13 +418,14 @@ export function createOtpAuthRouter(
       const avatarUrl = userRow.profile_picture
         ? await createSignedStorageUrl(dbClient, { bucket: AVATAR_BUCKET, path: userRow.profile_picture }).catch(() => null)
         : null
+      const sanitizedUser = sanitizeUserRow(userRow)
       return res.json({
         verified: true,
         username,
         token,
         session: token ? { access_token: token } : null,
         avatarUrl,
-        user: sanitizeUserRow(userRow),
+        user: { ...sanitizedUser, ...(avatarUrl ? { avatarUrl } : {}) },
         store: storeRow,
       })
     } catch (error) {
@@ -975,8 +977,9 @@ export function createOtpAuthRouter(
       const avatarUrl = userRow.profile_picture
         ? await createSignedStorageUrl(dbClient, { bucket: AVATAR_BUCKET, path: userRow.profile_picture }).catch(() => null)
         : null
+      const sanitizedUser = sanitizeUserRow(userRow)
       return res.set('Cache-Control', 'no-store').json({
-        user: sanitizeUserRow(userRow),
+        user: { ...sanitizedUser, avatarUrl },
         avatarPath: userRow.profile_picture || null,
         avatarUrl,
       })
@@ -1051,6 +1054,9 @@ export function createOtpAuthRouter(
         ).catch(() => {})
       }
 
+      if (existingUser.store_id != null) {
+        readCache?.invalidatePrefix(`store:${existingUser.store_id}:`)
+      }
       await dualDbSync?.mirrorStoreActivity({ storeId: existingUser.store_id ?? null, entityType: 'user' }).catch(() => {})
       return res.json({
         ok: true,
@@ -1066,7 +1072,8 @@ export function createOtpAuthRouter(
     try {
       const subject = await authenticateBearerSubject(req)
       if (!subject) return undefined
-      const { imageDataUrl, profilePicture, previousAvatarPath } = req.body || {}
+      const { imageDataUrl, dataUrl, profilePicture, previousAvatarPath } = req.body || {}
+      const rawImageInput = imageDataUrl || dataUrl || null
       const uid = dbId(subject)
 
       const { data: userRow, error: userErr } = await dbClient
@@ -1086,8 +1093,8 @@ export function createOtpAuthRouter(
         ? profilePicture.trim().slice(0, 200)
         : null
 
-      if (imageDataUrl) {
-        const parsed = parseAvatarDataUrl(imageDataUrl)
+      if (rawImageInput) {
+        const parsed = parseAvatarDataUrl(rawImageInput)
         if (!parsed) {
           return res.status(400).json({ error: 'INVALID_AVATAR', message: 'Upload a valid PNG, JPEG, or WebP image (max 5 MB).' })
         }
@@ -1117,26 +1124,30 @@ export function createOtpAuthRouter(
         .single()
 
       if (updateErr || !updated) {
-        if (imageDataUrl && nextPath) {
+        if (rawImageInput && nextPath) {
           await removeFromStorageBucket(dbClient, { bucket: AVATAR_BUCKET, path: nextPath })
         }
         return res.status(500).json({ error: 'AVATAR_UPDATE_FAILED', message: updateErr?.message || 'Could not save profile picture.' })
       }
 
       const oldPath = previousAvatarPath || userRow.profile_picture
-      if (imageDataUrl && oldPath && oldPath !== nextPath) {
+      if (rawImageInput && oldPath && oldPath !== nextPath) {
         await removeFromStorageBucket(dbClient, { bucket: AVATAR_BUCKET, path: oldPath })
       }
 
       const avatarUrl = nextPath
         ? await createSignedStorageUrl(dbClient, { bucket: AVATAR_BUCKET, path: nextPath }).catch(() => null)
         : null
+      if (userRow.store_id != null) {
+        readCache?.invalidatePrefix(`store:${userRow.store_id}:`)
+      }
       await dualDbSync?.mirrorStoreActivity({ storeId: userRow.store_id ?? null, entityType: 'user' }).catch(() => {})
+      const sanitizedUpdated = sanitizeUserRow(updated)
       return res.set('Cache-Control', 'no-store').json({
         ok: true,
         avatarPath: nextPath,
         avatarUrl,
-        user: sanitizeUserRow(updated),
+        user: { ...sanitizedUpdated, avatarUrl },
       })
     } catch (error) {
       return res.status(500).json({
@@ -1176,11 +1187,16 @@ export function createOtpAuthRouter(
       if (updateErr || !updated) {
         return res.status(500).json({ error: 'AVATAR_DELETE_FAILED', message: updateErr?.message || 'Could not remove profile picture.' })
       }
+      if (userRow.store_id != null) {
+        readCache?.invalidatePrefix(`store:${userRow.store_id}:`)
+      }
       await dualDbSync?.mirrorStoreActivity({ storeId: userRow.store_id ?? null, entityType: 'user' }).catch(() => {})
       return res.set('Cache-Control', 'no-store').json({
         ok: true,
         deleted: true,
-        user: sanitizeUserRow(updated),
+        avatarPath: null,
+        avatarUrl: null,
+        user: { ...sanitizeUserRow(updated), avatarUrl: null },
       })
     } catch (error) {
       return next(error)

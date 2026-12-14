@@ -8,7 +8,10 @@ import {
   buildAvatarObjectPath,
   deleteUserAvatar,
   getCachedAvatarLocally,
+  removeProfileAvatar,
+  resolveAvatarUrl,
   resolveUserAvatarUrl,
+  uploadProfileAvatar,
   uploadUserAvatar,
   validateAvatarFile,
 } from './avatarStorage'
@@ -208,5 +211,51 @@ describe('avatarStorage MIME/size validation, replace, delete & offline cache', 
       URL.createObjectURL = origCreateObjectUrl
       URL.revokeObjectURL = origRevokeObjectUrl
     }
+  })
+
+  it('guards undefined response and error.response.status safely without throwing Cannot read properties of undefined', async () => {
+    vi.stubEnv('VITE_LOCAL_ONLY', 'false')
+    vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.test')
+    setApiSessionToken('owner.jwt.token')
+    expect(uploadProfileAvatar).toBe(uploadUserAvatar)
+    expect(removeProfileAvatar).toBe(deleteUserAvatar)
+    expect(resolveAvatarUrl).toBe(resolveUserAvatarUrl)
+
+    const file = new File(['png-bytes'], 'safe.png', { type: 'image/png' })
+    const user = { id: '1', storeId: '10', storeRole: 'owner', role: 'owner' }
+
+    // 1. fetchImpl resolves undefined
+    await expect(
+      uploadProfileAvatar({ user, file, fetchImpl: async () => undefined }),
+    ).rejects.toThrow(/Could not upload profile picture/i)
+
+    // 2. fetchImpl rejects with plain Error (no .response)
+    await expect(
+      uploadProfileAvatar({ user, file, fetchImpl: async () => { throw new Error('Connection reset') } }),
+    ).rejects.toThrow('Connection reset')
+
+    // 3. fetchImpl returns { data, error } unwrapped style without .status
+    await expect(
+      uploadProfileAvatar({ user, file, fetchImpl: async () => ({ error: { message: 'Storage quota exceeded' } }) }),
+    ).rejects.toThrow('Storage quota exceeded')
+
+    // 4. Valid response returns avatarPath, avatarUrl, and user object cleanly
+    const okResult = await uploadProfileAvatar({
+      user,
+      file,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          avatarPath: '10/avatars/1/avatar-ok.png',
+          avatarUrl: 'https://cdn.example/avatar-ok.png',
+          user: { user_id: 1, store_id: 10, profile_picture: '10/avatars/1/avatar-ok.png' },
+        }),
+      }),
+    })
+    expect(okResult.avatarPath).toBe('10/avatars/1/avatar-ok.png')
+    expect(okResult.avatarUrl).toBe('https://cdn.example/avatar-ok.png')
+    expect(okResult.user?.avatarUrl).toBe('https://cdn.example/avatar-ok.png')
   })
 })

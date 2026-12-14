@@ -605,3 +605,105 @@ test('ensureStorageBucket creates missing public bucket before upload and create
     ])
   }
 })
+
+test('GET /api/stores/:storeId/bootstrap returns complete 10-table snapshot with role-based field scoping', async () => {
+  const bootstrapDb = {
+    storage: {
+      from(bucket) {
+        return {
+          createSignedUrl: async (path) => ({ data: { signedUrl: `https://signed.example/${bucket}/${path}` }, error: null }),
+        }
+      },
+    },
+    from(table) {
+      const filters = []
+      const builder = {
+        select() { return builder },
+        eq(col, val) { filters.push([col, val]); return builder },
+        order() { return builder },
+        limit() { return builder },
+        maybeSingle() {
+          if (table === 'store') {
+            return Promise.resolve({
+              data: { store_id: 10, user_id: 1, store_name: 'Grosari Hub', owner_name: 'Maria', gcash_qr_path: '10/qr.png', contact_number: 639171234567 },
+              error: null,
+            })
+          }
+          return Promise.resolve({ data: null, error: null })
+        },
+        then(res, rej) {
+          let data = []
+          if (table === 'users') {
+            data = [{ user_id: 1, store_id: 10, username: 'owner1', first_name: 'Maria', last_name: 'Santos', role: 'owner', status: 'active' }]
+          } else if (table === 'products') {
+            data = [{ product_id: 50, store_id: 10, name: 'Milo', purchase_cost: 6, selling_price: 8 }]
+          } else if (table === 'inventory') {
+            data = [{ inventory_id: 5, product_id: 50, store_id: 10, quantity: 15, reorder_level: 3 }]
+          } else if (table === 'pos') {
+            data = [{ pos_id: 80, store_id: 10, user_id: 1, product_id: 50 }]
+          } else if (table === 'sales') {
+            const allSales = [
+              { sale_id: 100, pos_id: 80, receipt_number: 'R-100', total_amount: 16, base_unit_cost_snapshot: 6, status: 'completed', pos: { pos_id: 80, store_id: 10, user_id: 1, product_id: 50 } },
+              { sale_id: 101, pos_id: 81, receipt_number: 'R-101', total_amount: 24, base_unit_cost_snapshot: 6, status: 'completed', pos: { pos_id: 81, store_id: 10, user_id: 2, product_id: 50 } },
+            ]
+            const uidFilter = filters.find(([c]) => c === 'pos.user_id')?.[1]
+            data = uidFilter != null ? allSales.filter((s) => String(s.pos.user_id) === String(uidFilter)) : allSales
+          } else if (table === 'utang') {
+            data = [{ utang_id: 20, sale_id: 100, customer_name: 'Juan', principal_amount: 16, paid_amount: 0, status: 'unpaid', sales: { sale_id: 100, pos: { store_id: 10, user_id: 1 } } }]
+          } else if (table === 'gcash') {
+            data = [{ gcash_id: 30, option: 'cash_in', customer_name: 'Ana', principal_amount: 100, service_fee: 5, reference_number: 'GC123' }]
+          } else if (table === 'eload') {
+            data = [{ eload_id: 40, network: 'Globe', mobile_number: 639171234567, load_amount: 50, cost: 48, service_fee: 2 }]
+          } else if (table === 'sync') {
+            data = [{ sync_id: 70, store_id: 10, entity_type: 'sale', status: 'synced' }]
+          }
+          return Promise.resolve({ data, error: null }).then(res, rej)
+        },
+      }
+      return builder
+    },
+  }
+
+  let activeRole = 'owner'
+  let activeUid = '1'
+  const authStack = {
+    requireSupabaseAuth(req, _res, next) { req.supabaseAuth = { userId: activeUid, role: activeRole }; next() },
+    requireStoreMembership() { return (_req, _res, next) => next() },
+    requireStorePermission() {
+      return (req, _res, next) => { req.storeAuthorization = { storeId: '10', role: activeRole }; next() }
+    },
+  }
+  const app = express()
+  app.use('/api', createStoreReads({ authStack, clientFactory: () => bootstrapDb }))
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  try {
+    const ownerRes = await fetch(`${baseUrl}/api/stores/10/bootstrap`)
+    assert.equal(ownerRes.status, 200)
+    const ownerBody = await ownerRes.json()
+    assert.equal(ownerBody.store.store_name, 'Grosari Hub')
+    assert.equal(ownerBody.gcashQrUrl, 'https://signed.example/store-gcash-qr/10/qr.png')
+    assert.equal(ownerBody.products[0].purchase_cost, 6)
+    assert.equal(ownerBody.products[0].quantity, 15)
+    assert.equal(ownerBody.sales.length, 2)
+    assert.equal(ownerBody.sales[0].base_unit_cost_snapshot, 6)
+    assert.equal(ownerBody.utang.length, 1)
+    assert.equal(ownerBody.gcash.length, 1)
+    assert.equal(ownerBody.eload.length, 1)
+    assert.equal(ownerBody.pos.length, 1)
+    assert.equal(ownerBody.sync.length, 1)
+
+    activeRole = 'cashier'
+    activeUid = '2'
+    const cashierRes = await fetch(`${baseUrl}/api/stores/10/bootstrap`)
+    assert.equal(cashierRes.status, 200)
+    const cashierBody = await cashierRes.json()
+    assert.equal('purchase_cost' in cashierBody.products[0], false)
+    assert.equal(cashierBody.sales.length, 1)
+    assert.equal(cashierBody.sales[0].sale_id, 101)
+    assert.equal('base_unit_cost_snapshot' in cashierBody.sales[0], false)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})

@@ -141,11 +141,15 @@ export default function MyProfileSettings() {
     setBusy(true)
     try {
       const uploaded = await uploadUserAvatar({ user, file, previousAvatarPath: profile.avatarPath })
-      updateOfflineUserProfile({ avatarPath: uploaded.avatarPath })
+      updateOfflineUserProfile({
+        avatarPath: uploaded?.avatarPath ?? null,
+        profile_picture: uploaded?.avatarPath ?? null,
+        avatarUrl: uploaded?.avatarUrl ?? null,
+      })
       await profile.refresh()
       setNotice('Profile picture saved.')
     } catch (requestError) {
-      setError(requestError.message || 'Unable to save profile picture.')
+      setError(requestError?.message || 'Unable to save profile picture.')
     } finally {
       setBusy(false)
     }
@@ -157,11 +161,11 @@ export default function MyProfileSettings() {
     setBusy(true)
     try {
       await deleteUserAvatar({ user, avatarPath: profile.avatarPath })
-      updateOfflineUserProfile({ avatarPath: null })
+      updateOfflineUserProfile({ avatarPath: null, profile_picture: null, avatarUrl: null })
       await profile.refresh()
       setNotice('Profile picture removed.')
     } catch (requestError) {
-      setError(requestError.message || 'Unable to remove profile picture.')
+      setError(requestError?.message || 'Unable to remove profile picture.')
     } finally {
       setBusy(false)
     }

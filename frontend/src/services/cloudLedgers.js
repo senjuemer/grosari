@@ -461,7 +461,16 @@ export async function loadMergedUtangRecords({ user, client = supabase, allowHos
     getStoreAppRecords(user, 'utang'),
     loadMergedLedgerRecords({ user, type: 'customer', client: activeClient, allowHosted }),
   ])
-  const records = [...localUtang]
+  const deduped = new Map()
+  const putRecord = (row) => {
+    const key = row.kind === 'payment'
+      ? `pay:${row.utangId ?? row.serverId ?? row.id}:${row.createdAt || ''}`
+      : (row.utangId != null || row.serverId != null
+          ? `debt:${row.utangId ?? row.serverId}`
+          : `local:${row.id}`)
+    deduped.set(key, row)
+  }
+  for (const row of localUtang) putRecord(row)
 
   if (isHostedSyncEnabled({ allowHosted }) && isOnline() && activeClient?.from) {
     try {
@@ -477,7 +486,7 @@ export async function loadMergedUtangRecords({ user, client = supabase, allowHos
           const principalCentavos = toCentavosSafe(u.principal_amount)
           const paidCentavos = toCentavosSafe(u.paid_amount)
           const idStr = String(u.utang_id)
-          records.push({
+          putRecord({
             id: idStr,
             utangId: u.utang_id,
             saleId: u.sale_id,
@@ -516,7 +525,7 @@ export async function loadMergedUtangRecords({ user, client = supabase, allowHos
           })
 
           if (paidCentavos > 0 && u.paid_at) {
-            records.push({
+            putRecord({
               id: `pay-${idStr}`,
               utangId: u.utang_id,
               type: 'utang',
@@ -539,7 +548,7 @@ export async function loadMergedUtangRecords({ user, client = supabase, allowHos
   }
 
   return {
-    records: records.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))),
+    records: [...deduped.values()].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))),
     customers: mergedCustomers.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''))),
   }
 }

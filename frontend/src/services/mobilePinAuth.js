@@ -67,7 +67,7 @@ function createRequestSignal(timeoutMs = AUTH_REQUEST_TIMEOUT_MS) {
 }
 
 async function parseErrorMessage(response, fallbackMessage) {
-  const data = await response.json().catch(() => ({}))
+  const data = response && typeof response.json === 'function' ? await response.json().catch(() => ({})) : {}
   const explicit = data?.message || data?.error?.message
   return {
     data,
@@ -111,15 +111,18 @@ async function authFetchWithColdStartWakeup(path, init = {}, { fetchImpl = globa
   }
 }
 
-function mapBackendUserProfile(userRow, storeRow = null) {
+function mapBackendUserProfile(userRow, storeRow = null, extra = {}) {
   if (!userRow) return null
   const firstName = normalizeNamePart(userRow.first_name)
   const lastName = normalizeNamePart(userRow.last_name)
   const storeRole = userRow.role === 'owner' ? 'owner' : 'cashier'
-  const storeId = userRow.store_id != null ? String(userRow.store_id) : null
+  const rawStoreId = userRow.store_id ?? storeRow?.store_id ?? null
+  const storeId = rawStoreId != null && String(rawStoreId).trim() ? String(rawStoreId).trim() : null
   const storeName = storeRow?.store_name || 'Grosari Store'
   const username = normalizeUsername(userRow.username) || (userRow.username ? String(userRow.username).trim().toLowerCase() : '')
   const securityQuestion = userRow.security_question ? String(userRow.security_question).trim() : (userRow.securityQuestion ? String(userRow.securityQuestion).trim() : null)
+  const avatarPath = userRow.profile_picture || null
+  const avatarUrl = userRow.avatarUrl || extra?.avatarUrl || null
   return {
     id: String(userRow.user_id ?? userRow.id),
     username,
@@ -127,7 +130,9 @@ function mapBackendUserProfile(userRow, storeRow = null) {
     firstName,
     lastName,
     displayName: formatFullName({ firstName, lastName }),
-    avatarPath: userRow.profile_picture || null,
+    avatarPath,
+    profile_picture: avatarPath,
+    avatarUrl,
     storeId,
     storeName,
     storeRole,
@@ -839,12 +844,13 @@ export async function signUpWithUsernamePassword({
       throw new Error(networkErr?.message || 'Unable to reach registration server. Check your connection and try again.')
     }
 
-    if (!response.ok) {
-      const { message } = await parseErrorMessage(response, `Registration failed (${response.status}).`)
+    const resStatus = response?.status ?? 0
+    if (!response || !response.ok) {
+      const { message } = await parseErrorMessage(response, `Registration failed (${resStatus || 'network'}).`)
       throw new Error(message)
     }
 
-    const data = await response.json().catch(() => ({}))
+    const data = typeof response.json === 'function' ? await response.json().catch(() => ({})) : {}
     if (!data?.user) {
       throw new Error(data?.message || 'Server returned an incomplete registration response.')
     }
@@ -986,7 +992,7 @@ export async function loginWithUsernamePassword({
         clearStoredLockout(normalized, deviceId)
         const token = data.token || data.session?.access_token || null
         if (token) setApiSessionToken(token)
-        const profile = mapBackendUserProfile(data.user, data.store)
+        const profile = mapBackendUserProfile(data.user, data.store, { avatarUrl: data.avatarUrl })
         await saveOfflineUserCredential({
           username: normalized,
           password,
@@ -1054,13 +1060,14 @@ export async function fetchForgotPasswordQuestion({
     },
     { fetchImpl, onStatusChange },
   )
-  const data = await response.json().catch(() => ({}))
-  if (response.status === 429 || data?.locked) {
+  if (!response) throw new Error('Could not reach server to look up security question.')
+  const data = typeof response.json === 'function' ? await response.json().catch(() => ({})) : {}
+  if (response?.status === 429 || data?.locked) {
     const lockedUntil = Number(data?.lockedUntil) || (now + LOCKOUT_DURATION_MS)
     writeStoredLockout(cleanUsername, deviceId, { failedAttempts: LOCKOUT_MAX_ATTEMPTS, lockedUntil, now })
     throw createLoginLockoutError({ lockedUntil, now, message: data?.message })
   }
-  if (!response.ok || !data?.securityQuestion) {
+  if (!response?.ok || !data?.securityQuestion) {
     throw new Error(data?.message || 'Unable to look up security question.')
   }
   return {
@@ -1119,13 +1126,14 @@ export async function verifyForgotPasswordAnswer({
     },
     { fetchImpl, onStatusChange },
   )
-  const data = await response.json().catch(() => ({}))
-  if (response.status === 429 || data?.locked) {
+  if (!response) throw new Error('Could not reach server to verify security answer.')
+  const data = typeof response.json === 'function' ? await response.json().catch(() => ({})) : {}
+  if (response?.status === 429 || data?.locked) {
     const lockedUntil = Number(data?.lockedUntil) || (now + LOCKOUT_DURATION_MS)
     writeStoredLockout(cleanUsername, deviceId, { failedAttempts: LOCKOUT_MAX_ATTEMPTS, lockedUntil, now })
     throw createLoginLockoutError({ lockedUntil, now, message: data?.message })
   }
-  if (!response.ok || !data?.verified || !data?.resetToken) {
+  if (!response?.ok || !data?.verified || !data?.resetToken) {
     const failedAttempts = Number(data?.failedAttempts || lockout.failedAttempts + 1)
     writeStoredLockout(cleanUsername, deviceId, { failedAttempts, lockedUntil: 0, now })
     const remaining = Number(data?.remainingAttempts ?? Math.max(0, LOCKOUT_MAX_ATTEMPTS - failedAttempts))
