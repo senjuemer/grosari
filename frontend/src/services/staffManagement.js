@@ -7,8 +7,8 @@ import {
   purgeCachedAvatarLocally,
   validateAvatarFile,
 } from './avatarStorage'
-import { derivePinVerifier, getApiSessionToken } from './mobilePinAuth'
-import { isValidPin, normalizePhMobile } from '../utils/phMobile'
+import { derivePasswordVerifier, getApiSessionToken } from './mobilePinAuth'
+import { isValidPassword, normalizeUsername } from '../utils/authCredentials'
 import { buildFullName, formatFullName, normalizeNamePart } from '../utils/name'
 import { isLocalOnlyMode, supabase } from './supabase'
 
@@ -74,14 +74,14 @@ function publicBackendCashier(row) {
     first_name: row.first_name || '',
     last_name: row.last_name || '',
     display_name: formatFullName({ firstName: row.first_name, lastName: row.last_name }),
-    mobile_number: row.mobile_number || '',
+    username: row.username ? String(row.username).toLowerCase() : '',
     avatar_path: row.profile_picture || row.avatar_path || null,
   }
 }
 
 async function findCashier(user, employeeId) {
   requireCashierId(employeeId)
-  const rows = await db.localPinAuth.where('storeId').equals(user.storeId).toArray()
+  const rows = await db.localUserAuth.where('storeId').equals(user.storeId).toArray()
   const record = rows.find((row) => row.userId === employeeId && row.storeRole === 'cashier')
   if (!record) throw new Error('Cashier account was not found on this device.')
   return record
@@ -91,11 +91,11 @@ function publicCashier(record) {
   return {
     user_id: record.userId,
     role: 'cashier',
-    status: record.status === 'inactive' ? 'inactive' : 'active',
+    status: (record.status === 'inactive' || record.status === 'disabled') ? 'inactive' : 'active',
     first_name: record.firstName || '',
     last_name: record.lastName || '',
     display_name: formatFullName(record),
-    mobile_number: record.mobileNumber,
+    username: record.username,
     avatar_path: record.avatarPath || null,
   }
 }
@@ -111,7 +111,7 @@ export async function listStaff({ user, fetchImpl = globalThis.fetch } = {}) {
       localOnly: false,
     }
   }
-  const records = await db.localPinAuth.where('storeId').equals(user.storeId).toArray()
+  const records = await db.localUserAuth.where('storeId').equals(user.storeId).toArray()
   return {
     memberships: records
       .filter((record) => record.storeRole === 'cashier')
@@ -121,14 +121,14 @@ export async function listStaff({ user, fetchImpl = globalThis.fetch } = {}) {
   }
 }
 
-export async function createMobileCashier({
+export async function createStaffCashier({
   user,
   firstName,
   lastName,
   fullName,
-  mobileNumber,
-  pin,
-  confirmPin,
+  username,
+  password,
+  confirmPassword,
   avatarFile = null,
   fetchImpl = globalThis.fetch,
 } = {}) {
@@ -142,10 +142,12 @@ export async function createMobileCashier({
   if (!cleanName || cleanName.length > 120 || (hasNameParts && (!cleanFirstName || !cleanLastName))) {
     throw new Error('Cashier first and last names are required and must be 120 characters or fewer.')
   }
-  const normalizedMobile = normalizePhMobile(mobileNumber)
-  if (!normalizedMobile) throw new Error('Enter a valid Philippine mobile number (+639XXXXXXXXX).')
-  if (!isValidPin(pin)) throw new Error('PIN must be exactly 6 numeric digits.')
-  if (pin !== confirmPin) throw new Error('PIN entries do not match.')
+  const cleanUsername = normalizeUsername(username)
+  if (!cleanUsername) throw new Error('Username must be 3 to 12 English letters and numbers only.')
+  if (!isValidPassword(password)) {
+    throw new Error('Password must be at least 6 characters and combine letters and numbers.')
+  }
+  if (password !== confirmPassword) throw new Error('Passwords do not match.')
 
   const mime = avatarFile ? validateAvatarFile(avatarFile) : null
   const avatarDataUrl = avatarFile ? await fileToDataUrl(avatarFile) : null
@@ -159,8 +161,8 @@ export async function createMobileCashier({
       body: {
         firstName: first,
         lastName: last,
-        mobileNumber: normalizedMobile,
-        pin,
+        username: cleanUsername,
+        password,
       },
       fetchImpl,
     })
@@ -178,11 +180,12 @@ export async function createMobileCashier({
     }
     return publicBackendCashier(row)
   }
+
   const userId = createSecureUuid()
   const avatarPath = mime ? buildAvatarObjectPath(user.storeId, userId, mime) : null
-  const verifier = await derivePinVerifier(pin)
+  const verifier = await derivePasswordVerifier(password)
   const record = {
-    mobileNumber: normalizedMobile,
+    username: cleanUsername,
     userId,
     storeId: user.storeId,
     storeName: user.storeName || 'Grosari Store',
@@ -193,6 +196,7 @@ export async function createMobileCashier({
     lastName: hasNameParts ? cleanLastName : null,
     avatarPath,
     status: 'active',
+    passwordHash: verifier.encoded,
     saltHex: verifier.saltHex,
     hashHex: verifier.hashHex,
     iterations: verifier.iterations,
@@ -202,10 +206,10 @@ export async function createMobileCashier({
   }
 
   try {
-    await db.localPinAuth.add(record)
+    await db.localUserAuth.add(record)
   } catch (error) {
     if (error.name === 'ConstraintError') {
-      throw new Error('An account with this mobile number already exists on this device.')
+      throw new Error('An account with this username already exists on this device.')
     }
     throw error
   }
@@ -216,13 +220,15 @@ export async function createMobileCashier({
   return publicCashier(record)
 }
 
+export const createMobileCashier = createStaffCashier
+
 export async function updateCashierInformation({
   user,
   employeeId,
   firstName,
   lastName,
   displayName,
-  mobileNumber,
+  username,
   fetchImpl = globalThis.fetch,
 } = {}) {
   requireOwner(user)
@@ -233,11 +239,11 @@ export async function updateCashierInformation({
   const cleanedName = hasNameParts
     ? buildFullName(cleanedFirstName, cleanedLastName)
     : normalizeNamePart(displayName)
-  const normalizedMobile = normalizePhMobile(mobileNumber)
+  const cleanUsername = normalizeUsername(username)
   if (!cleanedName || cleanedName.length > 120 || (hasNameParts && (!cleanedFirstName || !cleanedLastName))) {
     throw new Error('Cashier first and last names are required.')
   }
-  if (!normalizedMobile) throw new Error('Enter a valid Philippine mobile number (+639XXXXXXXXX).')
+  if (!cleanUsername) throw new Error('Username must be 3 to 12 English letters and numbers only.')
 
   if (!isLocalOnlyMode()) {
     const first = cleanedFirstName || cleanedName.split(/\s+/)[0] || cleanedName
@@ -247,7 +253,7 @@ export async function updateCashierInformation({
       body: {
         firstName: first,
         lastName: last,
-        mobileNumber: normalizedMobile,
+        username: cleanUsername,
       },
       fetchImpl,
     })
@@ -255,31 +261,30 @@ export async function updateCashierInformation({
   }
 
   const current = await findCashier(user, targetId)
-
   const updated = {
     ...current,
     displayName: cleanedName,
     firstName: hasNameParts ? cleanedFirstName : null,
     lastName: hasNameParts ? cleanedLastName : null,
-    mobileNumber: normalizedMobile,
+    username: cleanUsername,
     updatedAt: new Date().toISOString(),
   }
   try {
-    await db.transaction('rw', db.localPinAuth, async () => {
-      const duplicate = await db.localPinAuth.get(normalizedMobile)
+    await db.transaction('rw', db.localUserAuth, async () => {
+      const duplicate = await db.localUserAuth.get(cleanUsername)
       if (duplicate && duplicate.userId !== employeeId) {
-        throw new Error('An account with this mobile number already exists on this device.')
+        throw new Error('An account with this username already exists on this device.')
       }
-      if (current.mobileNumber !== normalizedMobile) {
-        await db.localPinAuth.add(updated)
-        await db.localPinAuth.delete(current.mobileNumber)
+      if (current.username !== cleanUsername) {
+        await db.localUserAuth.add(updated)
+        await db.localUserAuth.delete(current.username)
       } else {
-        await db.localPinAuth.put(updated)
+        await db.localUserAuth.put(updated)
       }
     })
   } catch (error) {
     if (error.name === 'ConstraintError') {
-      throw new Error('An account with this mobile number already exists on this device.')
+      throw new Error('An account with this username already exists on this device.')
     }
     throw error
   }
@@ -309,7 +314,7 @@ export async function updateCashierAvatar({ user, employeeId, file, fetchImpl = 
   }
   const current = await findCashier(user, targetId)
   if (!file) {
-    await db.localPinAuth.update(current.mobileNumber, {
+    await db.localUserAuth.update(current.username, {
       avatarPath: null,
       updatedAt: new Date().toISOString(),
     })
@@ -321,35 +326,38 @@ export async function updateCashierAvatar({ user, employeeId, file, fetchImpl = 
   if (!dataUrl) throw new Error('Could not read the selected profile picture.')
   const avatarPath = buildAvatarObjectPath(user.storeId, employeeId, mime)
   await cacheAvatarLocally({ storeId: user.storeId, userId: employeeId, avatarPath, dataUrl })
-  await db.localPinAuth.update(current.mobileNumber, {
+  await db.localUserAuth.update(current.username, {
     avatarPath,
     updatedAt: new Date().toISOString(),
   })
   return { avatar_path: avatarPath }
 }
 
-export async function resetCashierPin({
+export async function resetCashierPassword({
   user,
   employeeId,
-  newPin,
-  confirmPin,
+  newPassword,
+  confirmPassword,
   fetchImpl = globalThis.fetch,
 } = {}) {
   requireOwner(user)
   const targetId = requireCashierId(employeeId)
-  if (!isValidPin(newPin)) throw new Error('New PIN must be exactly 6 numeric digits.')
-  if (newPin !== confirmPin) throw new Error('PIN entries do not match.')
+  if (!isValidPassword(newPassword)) {
+    throw new Error('Password must be at least 6 characters and combine letters and numbers.')
+  }
+  if (newPassword !== confirmPassword) throw new Error('Passwords do not match.')
   if (!isLocalOnlyMode()) {
     await staffApiRequest(`/stores/${encodeURIComponent(user.storeId)}/staff/${encodeURIComponent(targetId)}`, {
       method: 'PATCH',
-      body: { pin: newPin },
+      body: { password: newPassword },
       fetchImpl,
     })
     return true
   }
   const current = await findCashier(user, targetId)
-  const verifier = await derivePinVerifier(newPin)
-  await db.localPinAuth.update(current.mobileNumber, {
+  const verifier = await derivePasswordVerifier(newPassword)
+  await db.localUserAuth.update(current.username, {
+    passwordHash: verifier.encoded,
     saltHex: verifier.saltHex,
     hashHex: verifier.hashHex,
     iterations: verifier.iterations,
@@ -359,6 +367,8 @@ export async function resetCashierPin({
   })
   return true
 }
+
+export const resetCashierPin = resetCashierPassword
 
 async function setCashierStatus({ user, employeeId, status, fetchImpl = globalThis.fetch }) {
   requireOwner(user)
@@ -372,7 +382,7 @@ async function setCashierStatus({ user, employeeId, status, fetchImpl = globalTh
     return true
   }
   const current = await findCashier(user, targetId)
-  await db.localPinAuth.update(current.mobileNumber, {
+  await db.localUserAuth.update(current.username, {
     status,
     updatedAt: new Date().toISOString(),
   })
@@ -398,7 +408,7 @@ export async function deleteCashier({ user, employeeId, fetchImpl = globalThis.f
     return true
   }
   const current = await findCashier(user, targetId)
-  await db.localPinAuth.delete(current.mobileNumber)
+  await db.localUserAuth.delete(current.username)
   await purgeCachedAvatarLocally(user.storeId, targetId)
   return true
 }

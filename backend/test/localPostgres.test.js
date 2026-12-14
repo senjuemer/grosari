@@ -109,7 +109,7 @@ test('API liveness stays 200 and readiness stays 503 across successful/failed lo
       assert.equal(body.database, 'supabase_not_integrated')
       assert.deepEqual(body.capabilities, { authentication: false, business: false })
     }
-    assert.equal((await fetch(`${base}/api/auth/login`, { method: 'POST' })).status, 503)
+    assert.equal((await fetch(`${base}/api/auth/register`, { method: 'POST' })).status, 503)
     assert.equal((await fetch(`${base}/api/stores/example/sync/complete_sale`, { method: 'POST' })).status, 404)
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
 })

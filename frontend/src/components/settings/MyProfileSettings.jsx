@@ -3,7 +3,7 @@ import { Camera, CheckCircle2, LoaderCircle, Save, Trash2, Upload, UserRound } f
 import { useAuth } from '../../context/AuthContext'
 import { deleteUserAvatar, uploadUserAvatar, useUserProfile } from '../../services/avatarStorage'
 import { updateLocalOwnerProfile } from '../../services/mobilePinAuth'
-import { formatPhMobileDisplay, isValidPhMobile } from '../../utils/phMobile'
+import { formatUsernameHandle, isValidUsername, sanitizeUsernameInput } from '../../utils/authCredentials'
 import { formatFullName, normalizeNamePart } from '../../utils/name'
 
 const fieldClass = 'mt-2 min-h-12 w-full rounded-xl border border-slate-200 px-4 text-sm font-normal outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100'
@@ -13,7 +13,7 @@ export default function MyProfileSettings() {
   const profile = useUserProfile(user)
   const [firstName, setFirstName] = useState(user?.firstName || '')
   const [lastName, setLastName] = useState(user?.lastName || '')
-  const [mobileNumber, setMobileNumber] = useState(user?.mobileNumber || '')
+  const [username, setUsername] = useState(user?.username || '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -21,8 +21,8 @@ export default function MyProfileSettings() {
   useEffect(() => {
     setFirstName(user?.firstName || '')
     setLastName(user?.lastName || '')
-    setMobileNumber(user?.mobileNumber || '')
-  }, [user?.firstName, user?.lastName, user?.mobileNumber])
+    setUsername(user?.username || '')
+  }, [user?.firstName, user?.lastName, user?.username])
 
   async function handleSave(event) {
     event.preventDefault()
@@ -31,15 +31,22 @@ export default function MyProfileSettings() {
     if (!normalizeNamePart(firstName) || !normalizeNamePart(lastName)) {
       return setError('Owner first and last names are required.')
     }
-    if (!isValidPhMobile(mobileNumber)) return setError('Enter a valid Philippine mobile number.')
+    if (username && !isValidUsername(username)) {
+      return setError('Username must be 3 to 12 English letters and numbers only.')
+    }
     setBusy(true)
     try {
-      const saved = await updateLocalOwnerProfile({ user, firstName, lastName, mobileNumber })
+      const saved = await updateLocalOwnerProfile({
+        user,
+        firstName,
+        lastName,
+        ...(username ? { username } : {}),
+      })
       updateOfflineUserProfile(saved)
       setFirstName(saved.firstName)
       setLastName(saved.lastName)
-      setMobileNumber(saved.mobileNumber)
-      setNotice('Profile saved on this device. Your PIN was not changed.')
+      if (saved.username) setUsername(saved.username)
+      setNotice('Profile saved. Your password was not changed.')
     } catch (requestError) {
       setError(requestError.message || 'Could not save your profile.')
     } finally {
@@ -50,7 +57,7 @@ export default function MyProfileSettings() {
   function handleCancel() {
     setFirstName(user?.firstName || '')
     setLastName(user?.lastName || '')
-    setMobileNumber(user?.mobileNumber || '')
+    setUsername(user?.username || '')
     setError('')
     setNotice('')
   }
@@ -66,7 +73,7 @@ export default function MyProfileSettings() {
       const uploaded = await uploadUserAvatar({ user, file, previousAvatarPath: profile.avatarPath })
       updateOfflineUserProfile({ avatarPath: uploaded.avatarPath })
       await profile.refresh()
-      setNotice('Profile picture saved on this device.')
+      setNotice('Profile picture saved.')
     } catch (requestError) {
       setError(requestError.message || 'Unable to save profile picture.')
     } finally {
@@ -82,7 +89,7 @@ export default function MyProfileSettings() {
       await deleteUserAvatar({ user, avatarPath: profile.avatarPath })
       updateOfflineUserProfile({ avatarPath: null })
       await profile.refresh()
-      setNotice('Profile picture removed from this device.')
+      setNotice('Profile picture removed.')
     } catch (requestError) {
       setError(requestError.message || 'Unable to remove profile picture.')
     } finally {
@@ -91,13 +98,14 @@ export default function MyProfileSettings() {
   }
 
   const displayName = profile.displayName || formatFullName(user) || 'Store Owner'
+  const handle = formatUsernameHandle(profile.username || user?.username || username)
   return (
     <section className="space-y-5" aria-labelledby="owner-profile-title">
       <header className="flex items-start gap-3">
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-sari-50 text-sari-700"><UserRound size={21} /></span>
         <div>
           <h2 id="owner-profile-title" className="text-xl font-black text-slate-900">Profile</h2>
-          <p className="mt-1 text-sm leading-6 text-slate-500">Manage the personal information collected when you created your store account.</p>
+          <p className="mt-1 text-sm leading-6 text-slate-500">Manage your personal details and profile photo.</p>
         </div>
       </header>
 
@@ -109,13 +117,22 @@ export default function MyProfileSettings() {
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <label className="text-sm font-bold text-slate-700">First Name<input required maxLength={60} value={firstName} onChange={(event) => setFirstName(event.target.value)} className={fieldClass} autoComplete="given-name" /></label>
           <label className="text-sm font-bold text-slate-700">Last Name<input required maxLength={60} value={lastName} onChange={(event) => setLastName(event.target.value)} className={fieldClass} autoComplete="family-name" /></label>
-          <label className="text-sm font-bold text-slate-700">Philippine mobile number<input required type="tel" inputMode="tel" value={mobileNumber} onChange={(event) => setMobileNumber(event.target.value)} className={fieldClass} autoComplete="tel" aria-describedby="owner-mobile-format" /><span id="owner-mobile-format" className="mt-1 block text-xs font-normal text-slate-500">{mobileNumber ? formatPhMobileDisplay(mobileNumber) : 'Use 09XXXXXXXXX or +639XXXXXXXXX.'}</span></label>
+          <label className="text-sm font-bold text-slate-700 sm:col-span-2">
+            Username
+            <input
+              maxLength={12}
+              autoCapitalize="none"
+              value={username}
+              onChange={(event) => setUsername(sanitizeUsernameInput(event.target.value))}
+              className={fieldClass}
+              autoComplete="username"
+              aria-describedby="owner-username-format"
+            />
+            <span id="owner-username-format" className="mt-1 block text-xs font-normal text-slate-500">
+              {handle ? `Signed in as ${handle}` : '3–12 English letters and numbers only.'}
+            </span>
+          </label>
         </div>
-        {(!user?.firstName || !user?.lastName) && (
-          <p className="mt-3 text-xs leading-5 text-slate-500">
-            Existing account name: <strong>{formatFullName(user) || 'Not set'}</strong>. It is not split automatically; enter both names to standardize it.
-          </p>
-        )}
         <div className="mt-5 flex flex-wrap gap-2">
           <button type="submit" disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-sari-700 px-5 text-sm font-bold text-white hover:bg-sari-800 disabled:opacity-60">{busy ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}Save changes</button>
           <button type="button" disabled={busy} onClick={handleCancel} className="min-h-11 rounded-xl border border-slate-200 px-5 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60">Cancel</button>
@@ -127,14 +144,14 @@ export default function MyProfileSettings() {
         <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 items-center gap-3">
             {profile.avatarUrl ? <img src={profile.avatarUrl} alt={`${displayName} profile`} className="h-16 w-16 shrink-0 rounded-full object-cover" /> : <span className="grid h-16 w-16 shrink-0 place-items-center rounded-full bg-sari-100 text-lg font-black text-sari-800">{profile.initials}</span>}
-            <div className="min-w-0"><p className="truncate font-bold text-slate-900">{displayName}</p><p className="text-sm text-slate-500">{formatPhMobileDisplay(profile.mobileNumber || user?.mobileNumber || '')}</p></div>
+            <div className="min-w-0"><p className="truncate font-bold text-slate-900">{displayName}</p><p className="text-sm text-slate-500">{handle || 'Store Owner'}</p></div>
           </div>
           <div className="flex flex-wrap gap-2">
             <label className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl bg-sari-700 px-4 text-sm font-bold text-white hover:bg-sari-800 ${busy ? 'pointer-events-none opacity-60' : ''}`}><Upload size={15} />{profile.avatarUrl ? 'Change photo' : 'Upload photo'}<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={handlePhotoSelect} className="sr-only" /></label>
             {profile.avatarUrl && <button type="button" disabled={busy} onClick={() => void handlePhotoDelete()} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-rose-200 px-4 text-sm font-bold text-rose-700 disabled:opacity-60"><Trash2 size={15} />Remove</button>}
           </div>
         </div>
-        <p className="mt-3 text-xs leading-5 text-slate-500">PNG, JPEG, or WebP up to 2 MB. Photos are saved locally in this browser.</p>
+        <p className="mt-3 text-xs leading-5 text-slate-500">PNG, JPEG, or WebP up to 2 MB.</p>
       </section>
     </section>
   )

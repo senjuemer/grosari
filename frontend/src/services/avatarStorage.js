@@ -12,12 +12,15 @@ export function avatarCacheKey(storeId, userId) {
 }
 
 export function getProfileInitials(profile = {}) {
-  const { email, mobileNumber, role } = profile
+  const { email, mobileNumber, username, role } = profile
   const name = formatFullName(profile)
   if (name && !name.includes('@')) {
     const parts = name.split(/\s+/).filter(Boolean)
     if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
     return name.slice(0, 2).toUpperCase()
+  }
+  if (username) {
+    return String(username).slice(0, 2).toUpperCase()
   }
   const mail = String(email || '').trim()
   if (mail && !mail.endsWith('@mobile.grosari.local')) {
@@ -195,7 +198,11 @@ export async function uploadUserAvatar({
     uploadedPath = previousAvatarPath || objectPath
   }
 
-  if (localOnly && subjectId === user.id && user.mobileNumber) {
+  if (localOnly && subjectId === user.id && user.username) {
+    const account = await db.localUserAuth.get(user.username)
+    if (!account || account.userId !== user.id) throw new Error('The local profile account could not be verified.')
+    await db.localUserAuth.update(user.username, { avatarPath: uploadedPath, updatedAt: new Date().toISOString() })
+  } else if (localOnly && subjectId === user.id && user.mobileNumber) {
     const account = await db.localPinAuth.get(user.mobileNumber)
     if (!account || account.userId !== user.id) throw new Error('The local profile account could not be verified.')
     await db.localPinAuth.update(user.mobileNumber, { avatarPath: uploadedPath, updatedAt: new Date().toISOString() })
@@ -253,7 +260,11 @@ export async function deleteUserAvatar({
     }
   }
 
-  if (localOnly && subjectId === user.id && user.mobileNumber) {
+  if (localOnly && subjectId === user.id && user.username) {
+    const account = await db.localUserAuth.get(user.username)
+    if (!account || account.userId !== user.id) throw new Error('The local profile account could not be verified.')
+    await db.localUserAuth.update(user.username, { avatarPath: null, updatedAt: new Date().toISOString() })
+  } else if (localOnly && subjectId === user.id && user.mobileNumber) {
     const account = await db.localPinAuth.get(user.mobileNumber)
     if (!account || account.userId !== user.id) throw new Error('The local profile account could not be verified.')
     await db.localPinAuth.update(user.mobileNumber, { avatarPath: null, updatedAt: new Date().toISOString() })
@@ -270,6 +281,7 @@ export async function deleteUserAvatar({
 export function useUserProfile(user, client = supabase) {
   const [profile, setProfile] = useState({
     displayName: formatFullName(user),
+    username: user?.username || '',
     mobileNumber: user?.mobileNumber || '',
     avatarPath: user?.avatarPath || null,
     avatarUrl: null,
@@ -281,6 +293,7 @@ export function useUserProfile(user, client = supabase) {
     if (!user?.id || !user?.storeId) {
       setProfile({
         displayName: formatFullName(user),
+        username: user?.username || '',
         mobileNumber: user?.mobileNumber || '',
         avatarPath: null,
         avatarUrl: null,
@@ -291,6 +304,7 @@ export function useUserProfile(user, client = supabase) {
     }
 
     let nextDisplayName = formatFullName(user)
+    let nextUsername = user.username || ''
     let nextMobile = user.mobileNumber || ''
     let nextAvatarPath = user.avatarPath || null
     let nextAvatarUrl = null
@@ -308,12 +322,13 @@ export function useUserProfile(user, client = supabase) {
       try {
         const { data, error } = await client
           .from('users')
-          .select('first_name, last_name, mobile_number, profile_picture')
+          .select('first_name, last_name, username, mobile_number, profile_picture')
           .eq('user_id', toDbId(user.id))
           .maybeSingle()
         if (!error && data) {
           const full = formatFullName({ firstName: data.first_name, lastName: data.last_name })
           if (full) nextDisplayName = full
+          if (data.username) nextUsername = String(data.username).toLowerCase()
           if (data.mobile_number) {
             const digits = String(data.mobile_number)
             nextMobile = digits.startsWith('+') ? digits : `+${digits}`
@@ -338,11 +353,13 @@ export function useUserProfile(user, client = supabase) {
 
     setProfile({
       displayName: nextDisplayName,
+      username: nextUsername,
       mobileNumber: nextMobile,
       avatarPath: nextAvatarPath,
       avatarUrl: nextAvatarUrl,
       initials: getProfileInitials({
         displayName: nextDisplayName,
+        username: nextUsername,
         email: user.email,
         mobileNumber: nextMobile,
         role: user.role,

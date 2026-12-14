@@ -82,7 +82,7 @@ describe('backend mode configuration', () => {
         database: 'local_only',
         capabilities: { authentication: true, otp: true, cloudSync: false },
       })
-      const legacy = await requestJson(server, '/api/auth/login', { method: 'POST' })
+      const legacy = await requestJson(server, '/api/auth/register', { method: 'POST' })
       assert.equal(legacy.status, 503)
       assert.match(legacy.body.message, /unavailable/i)
     } finally {
@@ -99,7 +99,7 @@ describe('backend mode configuration', () => {
     await once(server, 'listening')
     try {
       assert.equal((await requestJson(server, '/api/auth/diagnostic')).status, 401)
-      assert.equal((await requestJson(server, '/api/auth/login', { method: 'POST' })).status, 503)
+      assert.equal((await requestJson(server, '/api/auth/register', { method: 'POST' })).status, 503)
       const ready = await requestJson(server, '/api/ready')
       assert.equal(ready.status, 503)
       assert.deepEqual(ready.body.capabilities, { authentication: false, business: false })
@@ -158,7 +158,7 @@ describe('backend mode configuration', () => {
           capabilities: { authentication: false, business: false },
         },
       })
-      const legacy = await requestJson(server, '/api/auth/login', { method: 'POST' })
+      const legacy = await requestJson(server, '/api/auth/forgot-password', { method: 'POST' })
       assert.equal(legacy.status, 503)
       assert.match(legacy.body.message, /unavailable/i)
     } finally {

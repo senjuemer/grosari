@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Camera, CheckCircle2, KeyRound, LoaderCircle, Pencil, ShieldOff, Trash2, UserPlus, UsersRound } from 'lucide-react'
+import { Camera, CheckCircle2, Eye, EyeOff, KeyRound, LoaderCircle, Pencil, ShieldOff, Trash2, UserPlus, UsersRound } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import {
-  createMobileCashier,
+  createStaffCashier,
   deleteCashier,
   disableCashier,
   enableCashier,
   listStaff,
-  resetCashierPin,
+  resetCashierPassword,
   updateCashierAvatar,
   updateCashierInformation,
 } from '../../services/staffManagement'
 import { fileToDataUrl, getProfileInitials, resolveUserAvatarUrl, validateAvatarFile } from '../../services/avatarStorage'
-import { formatPhMobileDisplay, isValidPhMobile, isValidPin } from '../../utils/phMobile'
+import {
+  formatUsernameHandle,
+  isValidPassword,
+  isValidUsername,
+  normalizeUsername,
+  sanitizeUsernameInput,
+} from '../../utils/authCredentials'
 import { formatFullName, normalizeNamePart } from '../../utils/name'
 
 const fieldClass = 'mt-1.5 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100'
@@ -26,18 +32,20 @@ export default function StaffManagement() {
   const [notice, setNotice] = useState('')
   const [cashierFirstName, setCashierFirstName] = useState('')
   const [cashierLastName, setCashierLastName] = useState('')
-  const [cashierMobile, setCashierMobile] = useState('')
-  const [cashierPin, setCashierPin] = useState('')
-  const [confirmPin, setConfirmPin] = useState('')
+  const [cashierUsername, setCashierUsername] = useState('')
+  const [cashierPassword, setCashierPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showCreatePassword, setShowCreatePassword] = useState(false)
   const [cashierAvatar, setCashierAvatar] = useState(null)
   const [avatarPreview, setAvatarPreview] = useState('')
   const [editingId, setEditingId] = useState(null)
   const [editFirstName, setEditFirstName] = useState('')
   const [editLastName, setEditLastName] = useState('')
-  const [editMobile, setEditMobile] = useState('')
+  const [editUsername, setEditUsername] = useState('')
   const [resettingId, setResettingId] = useState(null)
-  const [resetPin, setResetPin] = useState('')
-  const [confirmResetPin, setConfirmResetPin] = useState('')
+  const [resetPassword, setResetPassword] = useState('')
+  const [confirmResetPassword, setConfirmResetPassword] = useState('')
+  const [showResetPassword, setShowResetPassword] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -55,7 +63,7 @@ export default function StaffManagement() {
       setAvatarUrls(Object.fromEntries(entries.filter(([, url]) => url)))
       setError('')
     } catch (requestError) {
-      setError(requestError.message || 'Could not load local staff accounts.')
+      setError(requestError.message || 'Could not load staff accounts.')
     }
   }, [user])
 
@@ -70,29 +78,34 @@ export default function StaffManagement() {
     if (!normalizeNamePart(cashierFirstName) || !normalizeNamePart(cashierLastName)) {
       return setError('Cashier first and last names are required.')
     }
-    if (!isValidPhMobile(cashierMobile)) return setError('Enter a valid Philippine mobile number.')
-    if (!isValidPin(cashierPin)) return setError('PIN must be exactly 6 numeric digits.')
-    if (cashierPin !== confirmPin) return setError('PIN entries do not match.')
+    const cleanUsername = normalizeUsername(cashierUsername)
+    if (!cleanUsername || !isValidUsername(cashierUsername)) {
+      return setError('Username must be 3 to 12 English letters and numbers only.')
+    }
+    if (!isValidPassword(cashierPassword)) {
+      return setError('Password must be at least 6 characters and combine letters and numbers.')
+    }
+    if (cashierPassword !== confirmPassword) return setError('Passwords do not match.')
 
     setBusy(true)
     try {
-      await createMobileCashier({
+      await createStaffCashier({
         user,
         firstName: cashierFirstName,
         lastName: cashierLastName,
-        mobileNumber: cashierMobile,
-        pin: cashierPin,
-        confirmPin,
+        username: cleanUsername,
+        password: cashierPassword,
+        confirmPassword,
         avatarFile: cashierAvatar,
       })
       setCashierFirstName('')
       setCashierLastName('')
-      setCashierMobile('')
-      setCashierPin('')
-      setConfirmPin('')
+      setCashierUsername('')
+      setCashierPassword('')
+      setConfirmPassword('')
       setCashierAvatar(null)
       setAvatarPreview('')
-      setNotice('Cashier account saved on this device. It will not be available on other devices.')
+      setNotice(`Cashier @${cleanUsername} saved successfully.`)
       await load()
     } catch (requestError) {
       setError(requestError.message || 'Could not create cashier account.')
@@ -110,7 +123,7 @@ export default function StaffManagement() {
     try {
       validateAvatarFile(file)
       await updateCashierAvatar({ user, employeeId, file })
-      setNotice('Cashier profile picture updated on this device.')
+      setNotice('Cashier profile picture updated.')
       await load()
     } catch (requestError) {
       setError(requestError.message || 'Could not update cashier profile picture.')
@@ -139,10 +152,10 @@ export default function StaffManagement() {
         employeeId,
         firstName: editFirstName,
         lastName: editLastName,
-        mobileNumber: editMobile,
+        username: editUsername,
       })
       setEditingId(null)
-      setNotice('Cashier information updated on this device.')
+      setNotice('Cashier information updated.')
       await load()
     } catch (requestError) {
       setError(requestError.message || 'Could not update cashier information.')
@@ -151,20 +164,27 @@ export default function StaffManagement() {
     }
   }
 
-  async function handleResetPin(employeeId) {
+  async function handleResetPassword(employeeId) {
     setError('')
     setNotice('')
-    if (!isValidPin(resetPin)) return setError('New PIN must be exactly 6 numeric digits.')
-    if (resetPin !== confirmResetPin) return setError('PIN entries do not match.')
+    if (!isValidPassword(resetPassword)) {
+      return setError('Password must be at least 6 characters and combine letters and numbers.')
+    }
+    if (resetPassword !== confirmResetPassword) return setError('Passwords do not match.')
     setBusy(true)
     try {
-      await resetCashierPin({ user, employeeId, newPin: resetPin, confirmPin: confirmResetPin })
+      await resetCashierPassword({
+        user,
+        employeeId,
+        newPassword: resetPassword,
+        confirmPassword: confirmResetPassword,
+      })
       setResettingId(null)
-      setResetPin('')
-      setConfirmResetPin('')
-      setNotice('Cashier PIN updated securely on this device.')
+      setResetPassword('')
+      setConfirmResetPassword('')
+      setNotice('Cashier password updated securely.')
     } catch (requestError) {
-      setError(requestError.message || 'Could not update cashier PIN.')
+      setError(requestError.message || 'Could not update cashier password.')
     } finally {
       setBusy(false)
     }
@@ -177,7 +197,7 @@ export default function StaffManagement() {
     try {
       const update = employee.status === 'active' ? disableCashier : enableCashier
       await update({ user, employeeId: employee.user_id })
-      setNotice(employee.status === 'active' ? 'Cashier deactivated on this device.' : 'Cashier activated on this device.')
+      setNotice(employee.status === 'active' ? 'Cashier deactivated.' : 'Cashier activated.')
       await load()
     } catch (requestError) {
       setError(requestError.message || 'Could not update cashier status.')
@@ -187,14 +207,14 @@ export default function StaffManagement() {
   }
 
   async function handleDelete(employee) {
-    const confirmed = globalThis.confirm?.(`Delete ${formatFullName(employee) || 'this cashier'} from this device? Historical sales will remain.`)
+    const confirmed = globalThis.confirm?.(`Delete ${formatFullName(employee) || 'this cashier'}? Historical sales will remain.`)
     if (!confirmed) return
     setError('')
     setNotice('')
     setBusy(true)
     try {
       await deleteCashier({ user, employeeId: employee.user_id })
-      setNotice('Cashier account deleted from this device. Historical sales were preserved.')
+      setNotice('Cashier account deleted. Historical sales were preserved.')
       await load()
     } catch (requestError) {
       setError(requestError.message || 'Could not delete cashier account.')
@@ -225,7 +245,7 @@ export default function StaffManagement() {
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-sari-50 text-sari-700"><UsersRound size={21} /></span>
         <div>
           <h2 id="staff-management-title" className="text-xl font-black text-slate-900">Staff</h2>
-          <p className="mt-1 text-sm leading-6 text-slate-500">Manage cashier accounts saved in this browser’s local database. No staff data is synchronized to another device.</p>
+          <p className="mt-1 text-sm leading-6 text-slate-500">Create cashier accounts with a username (3–12 alphanumeric chars) and password, or reset cashier passwords directly.</p>
         </div>
       </header>
 
@@ -237,9 +257,9 @@ export default function StaffManagement() {
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold text-slate-700">First Name<input required maxLength={60} value={cashierFirstName} onChange={(event) => setCashierFirstName(event.target.value)} className={fieldClass} autoComplete="given-name" /></label>
           <label className="text-xs font-bold text-slate-700">Last Name<input required maxLength={60} value={cashierLastName} onChange={(event) => setCashierLastName(event.target.value)} className={fieldClass} autoComplete="family-name" /></label>
-          <label className="text-xs font-bold text-slate-700">Philippine mobile number<input required type="tel" inputMode="tel" value={cashierMobile} onChange={(event) => setCashierMobile(event.target.value)} placeholder="09XXXXXXXXX" className={fieldClass} autoComplete="tel" /></label>
-          <label className="text-xs font-bold text-slate-700">Six-digit PIN<input required type="password" inputMode="numeric" maxLength={6} value={cashierPin} onChange={(event) => setCashierPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className={`${fieldClass} font-mono tracking-widest`} autoComplete="new-password" /></label>
-          <label className="text-xs font-bold text-slate-700">Confirm PIN<input required type="password" inputMode="numeric" maxLength={6} value={confirmPin} onChange={(event) => setConfirmPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className={`${fieldClass} font-mono tracking-widest`} autoComplete="new-password" /></label>
+          <label className="text-xs font-bold text-slate-700 sm:col-span-2">Username<input required maxLength={12} autoCapitalize="none" autoCorrect="off" value={cashierUsername} onChange={(event) => setCashierUsername(sanitizeUsernameInput(event.target.value))} placeholder="e.g. cashier01 (3–12 letters & numbers)" className={fieldClass} autoComplete="username" /></label>
+          <label className="text-xs font-bold text-slate-700">Password<span className="relative block"><input required maxLength={64} type={showCreatePassword ? 'text' : 'password'} value={cashierPassword} onChange={(event) => setCashierPassword(event.target.value)} placeholder="Letters & numbers (min 6)" className={`${fieldClass} pr-10`} autoComplete="new-password" /><button type="button" aria-label={showCreatePassword ? 'Hide password' : 'Show password'} onClick={() => setShowCreatePassword((v) => !v)} className="absolute right-2 top-[58%] grid h-8 w-8 -translate-y-1/2 place-items-center text-slate-400 hover:text-slate-700">{showCreatePassword ? <EyeOff size={15} /> : <Eye size={15} />}</button></span></label>
+          <label className="text-xs font-bold text-slate-700">Confirm Password<input required maxLength={64} type={showCreatePassword ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Re-enter password" className={fieldClass} autoComplete="new-password" /></label>
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -249,14 +269,14 @@ export default function StaffManagement() {
           </div>
           <button type="submit" disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-sari-700 px-5 text-sm font-bold text-white hover:bg-sari-800 disabled:opacity-60">{busy ? <LoaderCircle size={16} className="animate-spin" /> : <UserPlus size={16} />}Add cashier</button>
         </div>
-        <p className="mt-3 text-xs leading-5 text-slate-500">PINs are salted and hashed before storage. They are never shown after saving. Accounts and profile pictures remain local to this browser.</p>
+        <p className="mt-3 text-xs leading-5 text-slate-500">Passwords are salted and hashed before storage. They are never shown after saving.</p>
       </form>
 
       <section aria-label="Staff list">
         <h3 className="mb-3 text-sm font-black text-slate-800">Cashiers ({memberships.length})</h3>
         {memberships.length ? <div className="space-y-3">{memberships.map((employee) => {
           const avatarUrl = avatarUrls[employee.user_id]
-          const initials = getProfileInitials({ ...employee, mobileNumber: employee.mobile_number })
+          const initials = getProfileInitials({ ...employee, username: employee.username })
           return (
             <article key={employee.user_id} className="rounded-2xl border border-slate-200 bg-white p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -266,9 +286,8 @@ export default function StaffManagement() {
                     {editingId === employee.user_id ? <div className="grid gap-2 sm:grid-cols-2">
                       <label className="text-[11px] font-bold text-slate-600">First Name<input required maxLength={60} value={editFirstName} onChange={(event) => setEditFirstName(event.target.value)} className={fieldClass} autoComplete="given-name" /></label>
                       <label className="text-[11px] font-bold text-slate-600">Last Name<input required maxLength={60} value={editLastName} onChange={(event) => setEditLastName(event.target.value)} className={fieldClass} autoComplete="family-name" /></label>
-                      <label className="text-[11px] font-bold text-slate-600">Mobile number<input type="tel" value={editMobile} onChange={(event) => setEditMobile(event.target.value)} className={fieldClass} /></label>
-                      {!employee.first_name || !employee.last_name ? <p className="text-[11px] font-normal text-slate-500 sm:col-span-2">Existing name: {formatFullName(employee)}. Enter both fields to standardize it; the legacy name is not split automatically.</p> : null}
-                    </div> : <><p className="truncate text-sm font-black text-slate-900">{formatFullName(employee) || 'Cashier'}</p><p className="text-xs text-slate-600">{formatPhMobileDisplay(employee.mobile_number)}</p></>}
+                      <label className="text-[11px] font-bold text-slate-600 sm:col-span-2">Username<input required maxLength={12} autoCapitalize="none" value={editUsername} onChange={(event) => setEditUsername(sanitizeUsernameInput(event.target.value))} className={fieldClass} /></label>
+                    </div> : <><p className="truncate text-sm font-black text-slate-900">{formatFullName(employee) || 'Cashier'}</p><p className="text-xs font-medium text-slate-600">{formatUsernameHandle(employee.username) || 'No username'}</p></>}
                     <span className={`mt-1 inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold ${employee.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{employee.status === 'active' ? 'Active' : 'Inactive'}</span>
                   </div>
                 </div>
@@ -277,7 +296,7 @@ export default function StaffManagement() {
                     <button type="button" disabled={busy} onClick={() => void handleSaveInformation(employee.user_id)} className="rounded-lg bg-sari-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">Save</button>
                     <button type="button" onClick={() => setEditingId(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700">Cancel</button>
                   </> : <>
-                    <button type="button" onClick={() => { setEditingId(employee.user_id); setEditFirstName(employee.first_name || ''); setEditLastName(employee.last_name || ''); setEditMobile(employee.mobile_number) }} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700"><Pencil size={14} />Edit</button>
+                    <button type="button" onClick={() => { setEditingId(employee.user_id); setEditFirstName(employee.first_name || ''); setEditLastName(employee.last_name || ''); setEditUsername(employee.username || '') }} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700"><Pencil size={14} />Edit</button>
                     <label className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700"><Camera size={14} />Photo<input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => void handleAvatarSelect(employee.user_id, event)} className="sr-only" /></label>
                     {avatarUrl && <button type="button" onClick={() => void handleAvatarRemove(employee.user_id)} className="min-h-10 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700">Remove photo</button>}
                   </>}
@@ -285,22 +304,22 @@ export default function StaffManagement() {
               </div>
 
               {resettingId === employee.user_id && <div className="mt-4 grid gap-2 rounded-xl bg-slate-50 p-3 sm:grid-cols-2">
-                <label className="text-xs font-bold text-slate-700">New six-digit PIN<input type="password" inputMode="numeric" maxLength={6} value={resetPin} onChange={(event) => setResetPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className={fieldClass} autoComplete="new-password" /></label>
-                <label className="text-xs font-bold text-slate-700">Confirm new PIN<input type="password" inputMode="numeric" maxLength={6} value={confirmResetPin} onChange={(event) => setConfirmResetPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className={fieldClass} autoComplete="new-password" /></label>
+                <label className="text-xs font-bold text-slate-700">New password<span className="relative block"><input maxLength={64} type={showResetPassword ? 'text' : 'password'} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} placeholder="Letters & numbers (min 6)" className={`${fieldClass} pr-10`} autoComplete="new-password" /><button type="button" aria-label={showResetPassword ? 'Hide password' : 'Show password'} onClick={() => setShowResetPassword((v) => !v)} className="absolute right-2 top-[58%] grid h-8 w-8 -translate-y-1/2 place-items-center text-slate-400 hover:text-slate-700">{showResetPassword ? <EyeOff size={15} /> : <Eye size={15} />}</button></span></label>
+                <label className="text-xs font-bold text-slate-700">Confirm new password<input maxLength={64} type={showResetPassword ? 'text' : 'password'} value={confirmResetPassword} onChange={(event) => setConfirmResetPassword(event.target.value)} className={fieldClass} autoComplete="new-password" /></label>
                 <div className="flex flex-wrap gap-2 sm:col-span-2">
-                  <button type="button" disabled={busy} onClick={() => void handleResetPin(employee.user_id)} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-sari-700 px-3 text-xs font-bold text-white disabled:opacity-50"><KeyRound size={14} />Save PIN</button>
-                  <button type="button" onClick={() => { setResettingId(null); setResetPin(''); setConfirmResetPin('') }} className="min-h-10 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700">Cancel</button>
+                  <button type="button" disabled={busy} onClick={() => void handleResetPassword(employee.user_id)} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-sari-700 px-3 text-xs font-bold text-white disabled:opacity-50"><KeyRound size={14} />Save Password</button>
+                  <button type="button" onClick={() => { setResettingId(null); setResetPassword(''); setConfirmResetPassword('') }} className="min-h-10 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700">Cancel</button>
                 </div>
               </div>}
 
               <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
-                {resettingId !== employee.user_id && <button type="button" onClick={() => { setResettingId(employee.user_id); setResetPin(''); setConfirmResetPin('') }} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700"><KeyRound size={14} />Reset PIN</button>}
+                {resettingId !== employee.user_id && <button type="button" onClick={() => { setResettingId(employee.user_id); setResetPassword(''); setConfirmResetPassword('') }} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700"><KeyRound size={14} />Reset Password</button>}
                 <button type="button" disabled={busy} onClick={() => void handleStatusChange(employee)} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700 disabled:opacity-50">{employee.status === 'active' ? <><ShieldOff size={14} />Deactivate</> : 'Activate'}</button>
                 <button type="button" disabled={busy} onClick={() => void handleDelete(employee)} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 disabled:opacity-50"><Trash2 size={14} />Delete</button>
               </div>
             </article>
           )
-        })}</div> : <p className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">No cashiers are registered on this device.</p>}
+        })}</div> : <p className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500">No cashier accounts yet. Add one above when you are ready.</p>}
       </section>
     </section>
   )

@@ -3,49 +3,46 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 
-const { resetPin, sendOtpCode, verifyOtpCode } = vi.hoisted(() => ({
-  resetPin: vi.fn(),
-  sendOtpCode: vi.fn(),
-  verifyOtpCode: vi.fn(),
+const { resetPassword } = vi.hoisted(() => ({
+  resetPassword: vi.fn(),
 }))
 vi.mock('../context/AuthContext', () => ({
-  useAuth: () => ({ resetPin }),
+  useAuth: () => ({ resetPassword }),
 }))
-vi.mock('../services/mobilePinAuth', () => ({ sendOtpCode, verifyOtpCode }))
 
 import ForgotPassword from './ForgotPassword'
 
-describe('ForgotPassword page', () => {
+describe('ForgotPassword recovery code reset page', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
   })
 
-  it('uses the shared flag and fixed-prefix input and normalizes recovery numbers', async () => {
-    sendOtpCode.mockResolvedValue({
-      provider: 'dev_echo',
-      devOtp: '123456',
-      cooldownSeconds: 60,
+  it('validates inputs, resets password with recovery code, and shows replacement recovery code', async () => {
+    resetPassword.mockResolvedValue({
+      reset: true,
+      username: 'elenastore1',
+      recoveryCode: 'W3N8-Q5T6',
     })
-    const { container } = render(
-      <MemoryRouter initialEntries={['/forgot-pin']}>
+
+    render(
+      <MemoryRouter initialEntries={['/forgot-password']}>
         <ForgotPassword />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('Registered Mobile Number')
 
-    expect(screen.getByRole('img', { name: 'Philippines' })).toBeTruthy()
-    expect(container.querySelector('svg[data-testid="philippines-flag"]')).toBeTruthy()
-    expect(container.textContent).not.toContain('PH')
-    expect(screen.getByText('+63')).toBeTruthy()
-    expect(input.placeholder).toBe('9XXXXXXXXX')
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'ElenaStore1' } })
+    fireEvent.change(screen.getByLabelText('Recovery Code'), { target: { value: 'k7m9-p4r2' } })
+    fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'NewPass12' } })
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), { target: { value: 'NewPass12' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save New Password' }))
 
-    fireEvent.change(input, { target: { value: '9171234567' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Send OTP' }))
-    expect(await screen.findByText(/Development-only code generated.*No SMS was sent/i)).toBeTruthy()
-    expect(sendOtpCode).toHaveBeenCalledWith({
-      mobileNumber: '+639171234567',
-      purpose: 'reset_pin',
+    expect(await screen.findByText('Password Updated')).toBeTruthy()
+    expect(screen.getByTestId('reset-replacement-code').textContent).toBe('W3N8-Q5T6')
+    expect(resetPassword).toHaveBeenCalledWith({
+      username: 'elenastore1',
+      recoveryCode: 'K7M9P4R2',
+      newPassword: 'NewPass12',
     })
   })
 })

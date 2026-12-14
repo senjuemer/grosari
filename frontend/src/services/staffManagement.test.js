@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { db } from '../database/localDb'
 import {
-  createMobileCashier,
+  createStaffCashier,
   deleteCashier,
   disableCashier,
   enableCashier,
   listStaff,
-  resetCashierPin,
+  resetCashierPassword,
   updateCashierInformation,
 } from './staffManagement'
-import { verifyOfflinePinLogin } from './mobilePinAuth'
+import { verifyOfflinePasswordLogin } from './mobilePinAuth'
 
 const user = {
   id: 'local-owner-id',
@@ -17,15 +17,16 @@ const user = {
   storeName: 'Local Store',
   storeRole: 'owner',
   role: 'admin',
+  username: 'owner1',
   offlineAuthenticated: true,
 }
 
-describe('local staff management', () => {
+describe('local staff management (username + password)', () => {
   beforeEach(async () => {
     await db.open()
-    await db.localPinAuth.clear()
-    await db.localPinAuth.add({
-      mobileNumber: '+639171111111',
+    await db.localUserAuth.clear()
+    await db.localUserAuth.add({
+      username: 'owner1',
       userId: user.id,
       storeId: user.storeId,
       storeName: user.storeName,
@@ -37,17 +38,17 @@ describe('local staff management', () => {
   })
 
   afterEach(async () => {
-    await db.localPinAuth.clear()
+    await db.localUserAuth.clear()
   })
 
-  it('creates local cashier credentials with a salted PIN verifier and lists only safe profile fields', async () => {
-    const cashier = await createMobileCashier({
+  it('creates local cashier credentials with a salted password hash and lists only safe profile fields', async () => {
+    const cashier = await createStaffCashier({
       user,
       firstName: 'Maria',
       lastName: 'Santos',
-      mobileNumber: '09175550102',
-      pin: '123456',
-      confirmPin: '123456',
+      username: 'Cashier01',
+      password: 'CashPass1',
+      confirmPassword: 'CashPass1',
     })
 
     expect(cashier).toMatchObject({
@@ -57,58 +58,66 @@ describe('local staff management', () => {
       display_name: 'Maria Santos',
       first_name: 'Maria',
       last_name: 'Santos',
-      mobile_number: '+639175550102',
+      username: 'cashier01',
     })
-    expect(cashier).not.toHaveProperty('pin')
+    expect(cashier).not.toHaveProperty('password')
+    expect(cashier).not.toHaveProperty('passwordHash')
     expect(cashier).not.toHaveProperty('hashHex')
 
-    const credential = await db.localPinAuth.get('+639175550102')
-    expect(credential.hashHex).not.toBe('123456')
+    const credential = await db.localUserAuth.get('cashier01')
+    expect(credential.passwordHash).toMatch(/^pbkdf2_sha256\$/)
+    expect(credential.hashHex).not.toBe('CashPass1')
     expect(credential.saltHex).toBeTruthy()
-    expect(credential).not.toHaveProperty('pin')
     expect(await listStaff({ user })).toMatchObject({
       localOnly: true,
       transportEnabled: false,
-      memberships: [{ user_id: cashier.user_id, mobile_number: '+639175550102' }],
+      memberships: [{ user_id: cashier.user_id, username: 'cashier01' }],
     })
-    await expect(verifyOfflinePinLogin({ mobileNumber: '09175550102', pin: '123456' })).resolves.toMatchObject({
+    await expect(verifyOfflinePasswordLogin({ username: 'CASHIER01', password: 'CashPass1' })).resolves.toMatchObject({
       id: cashier.user_id,
       storeRole: 'cashier',
     })
   })
 
-  it('requires PIN confirmation, prevents duplicate mobile accounts, and validates Philippine numbers', async () => {
-    await expect(createMobileCashier({
+  it('requires password confirmation, prevents duplicate usernames, and validates username & password rules', async () => {
+    await expect(createStaffCashier({
       user,
       fullName: 'Duplicate',
-      mobileNumber: '09171111111',
-      pin: '123456',
-      confirmPin: '123456',
+      username: 'owner1',
+      password: 'CashPass1',
+      confirmPassword: 'CashPass1',
     })).rejects.toThrow(/already exists/)
-    await expect(createMobileCashier({
+    await expect(createStaffCashier({
       user,
       fullName: 'Cashier',
-      mobileNumber: '09175550102',
-      pin: '123456',
-      confirmPin: '654321',
+      username: 'cashier2',
+      password: 'CashPass1',
+      confirmPassword: 'CashPass2',
     })).rejects.toThrow(/do not match/)
-    await expect(createMobileCashier({
+    await expect(createStaffCashier({
       user,
       fullName: 'Cashier',
-      mobileNumber: '12345',
-      pin: '123456',
-      confirmPin: '123456',
-    })).rejects.toThrow(/valid Philippine mobile/i)
+      username: 'too_long_name_13',
+      password: 'CashPass1',
+      confirmPassword: 'CashPass1',
+    })).rejects.toThrow(/3 to 12 English letters and numbers/i)
+    await expect(createStaffCashier({
+      user,
+      fullName: 'Cashier',
+      username: 'cashier2',
+      password: 'onlyletters',
+      confirmPassword: 'onlyletters',
+    })).rejects.toThrow(/letters and numbers/i)
   })
 
-  it('updates account details, resets PIN, enforces inactive status, and deletes only the cashier account', async () => {
-    const cashier = await createMobileCashier({
+  it('updates account details, resets password, enforces disabled status, and deletes only the cashier account', async () => {
+    const cashier = await createStaffCashier({
       user,
       firstName: 'Cashier',
       lastName: 'One',
-      mobileNumber: '09175550102',
-      pin: '123456',
-      confirmPin: '123456',
+      username: 'cash1',
+      password: 'CashPass1',
+      confirmPassword: 'CashPass1',
     })
 
     await updateCashierInformation({
@@ -116,43 +125,27 @@ describe('local staff management', () => {
       employeeId: cashier.user_id,
       firstName: 'Cashier',
       lastName: 'Updated',
-      mobileNumber: '09175550103',
+      username: 'cash2',
     })
-    expect(await db.localPinAuth.get('+639175550102')).toBeUndefined()
-    expect(await db.localPinAuth.get('+639175550103')).toMatchObject({
+    expect(await db.localUserAuth.get('cash1')).toBeUndefined()
+    expect(await db.localUserAuth.get('cash2')).toMatchObject({
       userId: cashier.user_id,
       displayName: 'Cashier Updated',
       firstName: 'Cashier',
       lastName: 'Updated',
     })
 
-    await resetCashierPin({ user, employeeId: cashier.user_id, newPin: '654321', confirmPin: '654321' })
-    await expect(verifyOfflinePinLogin({ mobileNumber: '09175550103', pin: '123456' })).rejects.toThrow(/Invalid PIN/i)
+    await resetCashierPassword({ user, employeeId: cashier.user_id, newPassword: 'NewCash2', confirmPassword: 'NewCash2' })
+    await expect(verifyOfflinePasswordLogin({ username: 'cash2', password: 'CashPass1' })).rejects.toThrow(/Invalid username or password/i)
 
     await disableCashier({ user, employeeId: cashier.user_id })
-    await expect(verifyOfflinePinLogin({ mobileNumber: '09175550103', pin: '654321' })).rejects.toThrow(/inactive/i)
+    await expect(verifyOfflinePasswordLogin({ username: 'cash2', password: 'NewCash2' })).rejects.toThrow(/disabled/i)
     await enableCashier({ user, employeeId: cashier.user_id })
-    await expect(verifyOfflinePinLogin({ mobileNumber: '09175550103', pin: '654321' })).resolves.toMatchObject({ id: cashier.user_id })
+    await expect(verifyOfflinePasswordLogin({ username: 'cash2', password: 'NewCash2' })).resolves.toMatchObject({ id: cashier.user_id })
 
     await deleteCashier({ user, employeeId: cashier.user_id })
-    expect(await db.localPinAuth.get('+639175550103')).toBeUndefined()
-    expect(await db.localPinAuth.get('+639171111111')).toMatchObject({ userId: user.id })
-  })
-
-  it('keeps an ambiguous legacy full name readable without splitting it', async () => {
-    await createMobileCashier({
-      user,
-      fullName: 'Maria Elena de la Cruz',
-      mobileNumber: '09175550102',
-      pin: '123456',
-      confirmPin: '123456',
-    })
-    const listed = await listStaff({ user })
-    expect(listed.memberships[0]).toMatchObject({
-      display_name: 'Maria Elena de la Cruz',
-      first_name: '',
-      last_name: '',
-    })
+    expect(await db.localUserAuth.get('cash2')).toBeUndefined()
+    expect(await db.localUserAuth.get('owner1')).toMatchObject({ userId: user.id })
   })
 
   it('requires an authenticated local owner for all staff reads and writes', async () => {

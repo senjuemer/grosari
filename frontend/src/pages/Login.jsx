@@ -1,37 +1,30 @@
 import { useEffect, useState } from 'react'
-import { WifiOff } from 'lucide-react'
+import { Eye, EyeOff, Lock, UserRound, WifiOff } from 'lucide-react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import PinInput from '../components/auth/PinInput'
-import PhilippineMobileInput from '../components/auth/PhilippineMobileInput'
-import { isValidPhMobile, isValidPin, normalizePhMobile } from '../utils/phMobile'
+import { isValidUsername, normalizeUsername, sanitizeUsernameInput } from '../utils/authCredentials'
 import {
   formatCountdownMMSS,
-  getActiveStoredPinLockout,
-  getPinLockoutStatus,
-  syncBackendPinLockout,
+  getActiveStoredLoginLockout,
+  getLoginLockoutStatus,
+  syncBackendLoginLockout,
 } from '../services/mobilePinAuth'
 
-function toNationalDigits(normalizedMobile) {
-  return String(normalizedMobile || '').replace(/^\+63/, '').slice(0, 10)
-}
-
 export default function Login() {
-  const { user, loginWithPin } = useAuth()
+  const { user, loginWithPassword } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
 
-  const [initialLockout] = useState(() => getActiveStoredPinLockout())
-  const [mobileInput, setMobileInput] = useState(() =>
-    initialLockout?.mobileNumber ? toNationalDigits(initialLockout.mobileNumber) : '',
-  )
-  const [pin, setPin] = useState('')
+  const [initialLockout] = useState(() => getActiveStoredLoginLockout())
+  const [usernameInput, setUsernameInput] = useState(() => initialLockout?.username || '')
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [lockout, setLockout] = useState(() =>
     initialLockout
       ? {
-          mobileNumber: initialLockout.mobileNumber,
+          username: initialLockout.username,
           lockedUntil: initialLockout.lockedUntil,
           remainingMs: initialLockout.remainingMs,
         }
@@ -39,34 +32,34 @@ export default function Login() {
   )
 
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false
-  const normalizedMobile = isValidPhMobile(mobileInput) ? normalizePhMobile(mobileInput) : null
+  const normalizedUsername = isValidUsername(usernameInput) ? normalizeUsername(usernameInput) : null
   const isLocked = Boolean(
     lockout?.lockedUntil
     && lockout.lockedUntil > Date.now()
-    && (!normalizedMobile || lockout.mobileNumber === normalizedMobile),
+    && (!normalizedUsername || lockout.username === normalizedUsername),
   )
 
   useEffect(() => {
-    if (!normalizedMobile) {
+    if (!normalizedUsername) {
       return undefined
     }
     let active = true
     void (async () => {
-      const localStatus = await getPinLockoutStatus({ mobileNumber: normalizedMobile })
+      const localStatus = await getLoginLockoutStatus({ username: normalizedUsername })
       if (!active) return
       if (localStatus.locked) {
         setLockout({
-          mobileNumber: normalizedMobile,
+          username: normalizedUsername,
           lockedUntil: localStatus.lockedUntil,
           remainingMs: localStatus.remainingMs,
         })
         return
       }
-      const serverStatus = await syncBackendPinLockout({ mobileNumber: normalizedMobile })
+      const serverStatus = await syncBackendLoginLockout({ username: normalizedUsername })
       if (!active) return
       if (serverStatus?.locked) {
         setLockout({
-          mobileNumber: normalizedMobile,
+          username: normalizedUsername,
           lockedUntil: serverStatus.lockedUntil,
           remainingMs: serverStatus.remainingMs,
         })
@@ -77,7 +70,7 @@ export default function Login() {
     return () => {
       active = false
     }
-  }, [normalizedMobile])
+  }, [normalizedUsername])
 
   useEffect(() => {
     if (!lockout?.lockedUntil) return undefined
@@ -85,11 +78,11 @@ export default function Login() {
     const tick = () => {
       const remainingMs = lockout.lockedUntil - Date.now()
       if (remainingMs <= 0) {
-        const unlockedMobile = lockout.mobileNumber
+        const unlockedUsername = lockout.username
         setLockout(null)
         setError('')
-        if (unlockedMobile) {
-          void getPinLockoutStatus({ mobileNumber: unlockedMobile }).catch(() => {})
+        if (unlockedUsername) {
+          void getLoginLockoutStatus({ username: unlockedUsername }).catch(() => {})
         }
         return
       }
@@ -103,7 +96,7 @@ export default function Login() {
     tick()
     const timer = setInterval(tick, 1000)
     return () => clearInterval(timer)
-  }, [lockout?.lockedUntil, lockout?.mobileNumber])
+  }, [lockout?.lockedUntil, lockout?.username])
 
   if (user) {
     const destination = user.needsStoreSelection
@@ -125,14 +118,14 @@ export default function Login() {
     setError('')
     setSubmitting(true)
     try {
-      if (!isValidPhMobile(mobileInput)) {
-        throw new Error('Enter a valid Philippine mobile number.')
+      const targetUsername = normalizeUsername(usernameInput)
+      if (!targetUsername) {
+        throw new Error('Enter a valid username (3 to 12 English letters and numbers).')
       }
-      if (!isValidPin(pin)) {
-        throw new Error('Enter your 6-digit PIN.')
+      if (!password) {
+        throw new Error('Enter your password.')
       }
-      const targetMobile = normalizePhMobile(mobileInput)
-      const signedInUser = await loginWithPin({ mobileNumber: targetMobile, pin })
+      const signedInUser = await loginWithPassword({ username: targetUsername, password })
       setLockout(null)
       const destination = signedInUser.needsStoreSelection
         ? '/stores'
@@ -145,11 +138,11 @@ export default function Login() {
       )
     } catch (requestError) {
       if (requestError?.locked && requestError?.lockedUntil) {
-        const targetMobile = normalizedMobile || normalizePhMobile(mobileInput)
-        setPin('')
+        const targetUsername = normalizedUsername || normalizeUsername(usernameInput)
+        setPassword('')
         setError('')
         setLockout({
-          mobileNumber: targetMobile,
+          username: targetUsername,
           lockedUntil: requestError.lockedUntil,
           remainingMs: Math.max(0, requestError.lockedUntil - Date.now()),
         })
@@ -183,7 +176,7 @@ export default function Login() {
             A simpler way to run your negosyo.
           </h1>
           <p className="mt-6 max-w-lg text-lg leading-8 text-emerald-50/85">
-            Fast daily unlock with your mobile number and 6-digit PIN — works even when store Wi-Fi drops.
+            Fast daily sign-in with your store username and password — works even when store Wi-Fi drops.
           </p>
         </div>
         <p className="relative text-xs text-emerald-100/70">Secure access for your store team</p>
@@ -204,11 +197,11 @@ export default function Login() {
               <h2 className="text-3xl font-black tracking-tight text-slate-950">Welcome back</h2>
               {isOffline && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800">
-                  <WifiOff size={12} /> Offline PIN Mode
+                  <WifiOff size={12} /> Offline Mode
                 </span>
               )}
             </div>
-            <p className="mt-2 text-sm text-slate-500">Sign in with your mobile number and 6-digit PIN.</p>
+            <p className="mt-2 text-sm text-slate-500">Sign in with your username and password.</p>
           </div>
 
           {location.state?.notice && (
@@ -224,7 +217,7 @@ export default function Login() {
                 data-testid="pin-lockout-alert"
                 className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900"
               >
-                Too many failed PIN attempts. Try again in{' '}
+                Too many failed login attempts. Try again in{' '}
                 <span data-testid="pin-lockout-countdown" className="font-mono font-black">
                   {countdownText}
                 </span>
@@ -236,23 +229,56 @@ export default function Login() {
               </div>
             ) : null}
 
-            <PhilippineMobileInput
-              id="login-mobile"
-              value={mobileInput}
-              onChange={(nextValue) => {
-                setMobileInput(nextValue)
-                setError('')
-              }}
-            />
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Username</span>
+              <span className="relative block">
+                <UserRound size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="login-username"
+                  type="text"
+                  required
+                  maxLength={12}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  autoComplete="username"
+                  value={usernameInput}
+                  onChange={(e) => {
+                    setUsernameInput(sanitizeUsernameInput(e.target.value))
+                    setError('')
+                  }}
+                  placeholder="Enter your username"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-3 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
+                />
+              </span>
+            </label>
 
-            <PinInput
-              id="login-pin"
-              name="pin"
-              label="Enter your PIN"
-              value={pin}
-              onChange={setPin}
-              disabled={submitting || isLocked}
-            />
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Password</span>
+              <span className="relative block">
+                <Lock size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="login-password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  maxLength={64}
+                  autoComplete="current-password"
+                  value={password}
+                  disabled={submitting || isLocked}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 disabled:bg-slate-100"
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </span>
+            </label>
 
             <button
               type="submit"
@@ -264,8 +290,8 @@ export default function Login() {
           </form>
 
           <div className="mt-4 text-center sm:mt-5">
-            <Link to="/forgot-pin" className="inline-flex min-h-11 items-center justify-center px-2 text-sm font-semibold text-sari-700 hover:text-sari-800">
-              Forgot PIN? Verify with a one-time code
+            <Link to="/forgot-password" className="inline-flex min-h-11 items-center justify-center px-2 text-sm font-semibold text-sari-700 hover:text-sari-800">
+              Forgot password? Reset with recovery code
             </Link>
           </div>
 

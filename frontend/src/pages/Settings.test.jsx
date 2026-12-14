@@ -53,7 +53,7 @@ describe('Settings sections', () => {
     localStorage.clear()
     user.firstName = undefined
     user.lastName = undefined
-    user.mobileNumber = undefined
+    user.username = undefined
     saveStoreProfile.mockReset()
     updateLocalOwnerProfile.mockReset()
     saveStoreProfile.mockResolvedValue({
@@ -68,7 +68,7 @@ describe('Settings sections', () => {
     localStorage.clear()
     user.firstName = undefined
     user.lastName = undefined
-    user.mobileNumber = undefined
+    user.username = undefined
   })
 
   it('organizes Settings into the five requested sections and defaults to Profile', () => {
@@ -105,7 +105,7 @@ describe('Settings sections', () => {
   it('uses separate owner name fields and preserves the store name as a separate value', async () => {
     user.firstName = 'Ana'
     user.lastName = 'Santos'
-    user.mobileNumber = '+639171234567'
+    user.username = 'anasantos1'
     updateLocalOwnerProfile.mockResolvedValue({
       ...user,
       firstName: 'Maria Elena',
@@ -129,12 +129,12 @@ describe('Settings sections', () => {
       user,
       firstName: 'Maria Elena',
       lastName: "O'Neil",
-      mobileNumber: user.mobileNumber,
+      username: user.username,
     })
     expect(updateOfflineUserProfile).toHaveBeenCalled()
     user.firstName = undefined
     user.lastName = undefined
-    user.mobileNumber = undefined
+    user.username = undefined
   })
 
   it('provides local Staff, Sync Center, and Integration Guide content only within Settings', () => {

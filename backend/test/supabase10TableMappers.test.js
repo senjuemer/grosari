@@ -6,13 +6,14 @@ import { fromDbPhMobile, toDbPhMobile } from '../src/utils/phMobile.js'
 import { isValidServiceRoleKey, normalizeSupabaseSecretKey } from '../src/supabaseClient.js'
 import {
   executePosCheckout,
-  hashPinHex,
+  hashPasswordScrypt,
   resolveManilaDateBounds,
   sanitizeProductRow,
   sanitizeSaleRow,
   sanitizeUserRow,
-  verifyPinHex,
+  verifyPasswordScrypt,
 } from '../src/supabase10TableService.js'
+import { createCatalogWrites } from '../src/routes/catalogWrites.js'
 import { createStoreReads } from '../src/routes/storeReads.js'
 import { createOtpAuthRouter } from '../src/routes/otpAuthRouter.js'
 
@@ -227,13 +228,26 @@ test('Dashboard and Reports KPIs filter completed sales in Asia/Manila and strip
   }
 })
 
-test('otpAuthRouter enforces 5-attempt 03:00 lockout against users table and strips pin_hash_hex', async () => {
+test('otpAuthRouter enforces 5-attempt 03:00 lockout against users table and strips secret hashes', async () => {
   let now = 1_700_000_000_000
-  const pinHash = hashPinHex('123456', 42)
-  assert.equal(verifyPinHex('123456', pinHash, 42), true)
-  const sanitized = sanitizeUserRow({ user_id: 42, store_id: 10, mobile_number: 639171234567, role: 'owner', status: 'active', pin_hash_hex: pinHash })
+  const pwHash = hashPasswordScrypt('SariPass12')
+  assert.equal(verifyPasswordScrypt('SariPass12', pwHash), true)
+  const sanitized = sanitizeUserRow({
+    user_id: 42,
+    store_id: 10,
+    username: 'MariaStore',
+    mobile_number: null,
+    role: 'owner',
+    status: 'active',
+    password_hash: pwHash,
+    recovery_code_hash: 'scrypt$secret',
+    pin_hash_hex: '0'.repeat(64),
+  })
   assert.equal(sanitized.pin_hash_hex, undefined)
-  assert.equal(sanitized.mobile_number, '+639171234567')
+  assert.equal(sanitized.password_hash, undefined)
+  assert.equal(sanitized.recovery_code_hash, undefined)
+  assert.equal(sanitized.username, 'mariastore')
+  assert.equal(sanitized.mobile_number, null)
 
   const dbClient = {
     from(table) {
@@ -243,7 +257,7 @@ test('otpAuthRouter enforces 5-attempt 03:00 lockout against users table and str
         maybeSingle() {
           if (table === 'users') {
             return Promise.resolve({
-              data: { user_id: 42, store_id: 10, mobile_number: 639171234567, first_name: 'Maria', last_name: 'Santos', role: 'owner', status: 'active', pin_hash_hex: pinHash },
+              data: { user_id: 42, store_id: 10, username: 'mariastore', mobile_number: null, first_name: 'Maria', last_name: 'Santos', role: 'owner', status: 'active', password_hash: pwHash },
               error: null,
             })
           }
@@ -271,34 +285,111 @@ test('otpAuthRouter enforces 5-attempt 03:00 lockout against users table and str
   const baseUrl = `http://127.0.0.1:${server.address().port}`
   try {
     for (let i = 1; i <= 4; i++) {
-      const res = await fetch(`${baseUrl}/api/auth/pin/verify`, {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mobileNumber: '+639171234567', pin: '000000', deviceId: 'dev-1' }),
+        body: JSON.stringify({ username: 'MariaStore', password: 'WrongPass9', deviceId: 'dev-1' }),
       })
       assert.equal(res.status, 401)
     }
-    const lockRes = await fetch(`${baseUrl}/api/auth/pin/verify`, {
+    const lockRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mobileNumber: '+639171234567', pin: '000000', deviceId: 'dev-1' }),
+      body: JSON.stringify({ username: 'MariaStore', password: 'WrongPass9', deviceId: 'dev-1' }),
     })
     assert.equal(lockRes.status, 429)
     const lockBody = await lockRes.json()
     assert.equal(lockBody.formattedCountdown, '03:00')
 
     now += 180_000
-    const okRes = await fetch(`${baseUrl}/api/auth/pin/verify`, {
+    const okRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mobileNumber: '+639171234567', pin: '123456', deviceId: 'dev-1' }),
+      body: JSON.stringify({ username: 'MariaStore', password: 'SariPass12', deviceId: 'dev-1' }),
     })
     assert.equal(okRes.status, 200)
     const okBody = await okRes.json()
     assert.equal(okBody.verified, true)
-    assert.equal(okBody.user.mobile_number, '+639171234567')
-    assert.equal(okBody.user.pin_hash_hex, undefined)
+    assert.equal(okBody.user.username, 'mariastore')
+    assert.equal(okBody.user.mobile_number, null)
+    assert.equal(okBody.user.password_hash, undefined)
     assert.ok(typeof okBody.token === 'string' && okBody.token.split('.').length === 3)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('catalogWrites staff endpoints create and update cashiers with username + scrypt password_hash', async () => {
+  const users = []
+  let nextUid = 100
+  const dbClient = {
+    from(table) {
+      const state = { op: 'select', filters: [], row: null, patch: null }
+      const exec = async () => {
+        if (table !== 'users') return { data: null, error: null }
+        if (state.op === 'insert') {
+          const created = { user_id: nextUid++, ...state.row }
+          users.push(created)
+          return { data: created, error: null }
+        }
+        if (state.op === 'update') {
+          const matched = users.filter((u) => state.filters.every((f) => String(u[f.col]) === String(f.val)))
+          matched.forEach((u) => Object.assign(u, state.patch))
+          return { data: matched[0] || null, error: null }
+        }
+        const matched = users.filter((u) => state.filters.every((f) => String(u[f.col]) === String(f.val)))
+        return { data: state.maybeSingle ? (matched[0] || null) : matched, error: null }
+      }
+      const b = {
+        select() { return b },
+        insert(row) { state.op = 'insert'; state.row = row; return b },
+        update(patch) { state.op = 'update'; state.patch = patch; return b },
+        eq(col, val) { state.filters.push({ col, val }); return b },
+        single() { return exec() },
+        maybeSingle() { state.maybeSingle = true; return exec() },
+      }
+      return b
+    },
+  }
+  const authStack = {
+    requireSupabaseAuth(req, _res, next) { req.supabaseAuth = { userId: '1', role: 'owner' }; next() },
+    requireStoreMembership() { return (_req, _res, next) => next() },
+    requireStorePermission() {
+      return (req, _res, next) => { req.storeAuthorization = { storeId: '10', role: 'owner' }; next() }
+    },
+  }
+  const app = express()
+  app.use('/api', express.json(), createCatalogWrites({ authStack, clientFactory: () => dbClient }))
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  try {
+    const bad = await fetch(`${baseUrl}/api/stores/10/staff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ firstName: 'Ana', lastName: 'Cruz', username: 'ana', password: 'onlyletters' }),
+    })
+    assert.equal(bad.status, 400)
+
+    const createRes = await fetch(`${baseUrl}/api/stores/10/staff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ firstName: 'Ana', lastName: 'Cruz', username: 'Cashier01', password: 'CashPass1' }),
+    })
+    assert.equal(createRes.status, 201)
+    const createdBody = await createRes.json()
+    assert.equal(createdBody.data.username, 'cashier01')
+    assert.equal(createdBody.data.mobile_number, null)
+    assert.equal(createdBody.data.password_hash, undefined)
+    assert.equal(verifyPasswordScrypt('CashPass1', users[0].password_hash), true)
+
+    const patchRes = await fetch(`${baseUrl}/api/stores/10/staff/${users[0].user_id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'NewCash2' }),
+    })
+    assert.equal(patchRes.status, 200)
+    assert.equal(verifyPasswordScrypt('NewCash2', users[0].password_hash), true)
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }

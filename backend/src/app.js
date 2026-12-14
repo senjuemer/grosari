@@ -204,7 +204,7 @@ export function createApp(runtimeConfig = config) {
   }
   app.use('/api', createOtpAuthRouter(runtimeConfig, { mysqlPool }))
   app.use('/api/auth', (_request, response) => response.status(503).json({
-    message: 'Legacy email/password authentication routes are unavailable and disabled. Use a Philippine mobile number, 6-digit PIN, and OTP verification.',
+    message: 'Legacy email/password authentication routes are unavailable and disabled. Use a username and password.',
   }))
   if (runtimeConfig.backendMode === 'supabase' && runtimeConfig.localIntegration) {
     if (runtimeConfig.nodeEnv !== 'test') throw new Error('Local integration requires test runtime')

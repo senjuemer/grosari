@@ -5,7 +5,14 @@ import {
   BUSINESS_TIMEZONE,
   dbId,
   ensurePosRecord,
+  generateRecoveryCode,
+  hashPasswordScrypt,
   hashPinHex,
+  hashRecoveryCode,
+  isValidPassword,
+  isValidUsername,
+  normalizeRecoveryCode,
+  normalizeUsername,
   resolveManilaDateBounds,
   sanitizeEloadRow,
   sanitizeGcashRow,
@@ -16,13 +23,22 @@ import {
   sanitizeUtangRow,
   TEN_TABLES,
   validateAndConvertMobile,
+  verifyPasswordScrypt,
   verifyPinHex,
+  verifyRecoveryCode,
 } from './supabase10TableService.js'
 
 export {
   BUSINESS_TIMEZONE,
   dbId,
+  generateRecoveryCode,
+  hashPasswordScrypt,
   hashPinHex,
+  hashRecoveryCode,
+  isValidPassword,
+  isValidUsername,
+  normalizeRecoveryCode,
+  normalizeUsername,
   resolveManilaDateBounds,
   sanitizeEloadRow,
   sanitizeGcashRow,
@@ -33,7 +49,9 @@ export {
   sanitizeUtangRow,
   TEN_TABLES,
   validateAndConvertMobile,
+  verifyPasswordScrypt,
   verifyPinHex,
+  verifyRecoveryCode,
 }
 
 const VALID_TABLES = new Set(TEN_TABLES)

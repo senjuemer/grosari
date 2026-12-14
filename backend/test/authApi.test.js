@@ -64,9 +64,7 @@ test('allows the configured desktop and mobile development origins only', async 
 test('disables legacy email and password authentication routes', async () => {
   for (const [path, body] of [
     ['/api/auth/register', { email: 'user@example.test', password: 'legacy-password' }],
-    ['/api/auth/login', { email: 'user@example.test', password: 'legacy-password' }],
     ['/api/auth/forgot-password', { email: 'user@example.test' }],
-    ['/api/auth/reset-password', { token: 'a'.repeat(64), password: 'legacy-password' }],
   ]) {
     const response = await fetch(`${baseUrl}${path}`, {
       method: 'POST',
@@ -76,6 +74,13 @@ test('disables legacy email and password authentication routes', async () => {
     assert.equal(response.status, 503)
     assert.match((await response.json()).message, /email\/password authentication routes are unavailable and disabled/i)
   }
+
+  const emailLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'user@example.test', password: 'legacy-password' }),
+  })
+  assert.equal(emailLogin.status, 400)
 })
 
 test('rejects legacy authentication endpoints from untrusted browser origins', async () => {

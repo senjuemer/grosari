@@ -89,7 +89,7 @@ function StoreSettings({ user, updateOfflineUserProfile }) {
             user,
             firstName: form.ownerFirstName,
             lastName: form.ownerLastName,
-            mobileNumber: user.mobileNumber,
+            username: user.username,
           })
           updateOfflineUserProfile(updatedUser)
         } catch (profileError) {

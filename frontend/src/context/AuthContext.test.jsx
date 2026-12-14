@@ -21,26 +21,28 @@ vi.mock('../services/supabase', () => ({
 
 import { AuthProvider, useAuth } from './AuthContext'
 import { db } from '../database/localDb'
-import { saveOfflinePinCredential } from '../services/mobilePinAuth'
+import { saveOfflineUserCredential } from '../services/mobilePinAuth'
 
 const profile = {
   id: 'local-owner',
   storeId: 'local-store',
   storeName: 'Tindahan Local',
-  mobileNumber: '+639171234567',
+  username: 'mariacru1',
+  firstName: 'Maria',
+  lastName: 'Cruz',
   displayName: 'Maria Cruz',
   storeRole: 'owner',
   role: 'admin',
 }
 
-function AuthProbe({ pin = '135790' }) {
-  const { user, loading, loginWithPin, logout } = useAuth()
+function AuthProbe({ password = 'StorePass1' }) {
+  const { user, loading, loginWithPassword, logout } = useAuth()
   const [error, setError] = useState('')
 
   async function login() {
     setError('')
     try {
-      await loginWithPin({ mobileNumber: '9171234567', pin })
+      await loginWithPassword({ username: '  MariaCru1 ', password })
     } catch (loginError) {
       setError(loginError.message)
     }
@@ -50,13 +52,13 @@ function AuthProbe({ pin = '135790' }) {
     <main>
       <p>{loading ? 'Checking session' : user ? `${user.role}:${user.storeId}` : 'Signed out'}</p>
       {error && <p role="alert">{error}</p>}
-      <button onClick={login}>Mobile PIN sign in</button>
+      <button onClick={login}>Sign in</button>
       <button onClick={() => logout()}>Sign out</button>
     </main>
   )
 }
 
-describe('local mobile/PIN authentication context', () => {
+describe('local username/password authentication context', () => {
   beforeEach(async () => {
     localStorage.clear()
     sessionStorage.clear()
@@ -71,7 +73,7 @@ describe('local mobile/PIN authentication context', () => {
     mockSupabase.auth.signOut.mockResolvedValue({ error: null })
     await db.delete()
     await db.open()
-    await saveOfflinePinCredential({ mobileNumber: profile.mobileNumber, pin: '135790', userProfile: profile })
+    await saveOfflineUserCredential({ username: profile.username, password: 'StorePass1', userProfile: profile })
   })
 
   afterEach(async () => {
@@ -80,30 +82,30 @@ describe('local mobile/PIN authentication context', () => {
     await db.delete()
   })
 
-  it('authenticates with normalized mobile and PIN, persists the local session, and logs out without deleting records', async () => {
+  it('authenticates with normalized username and password, persists the local session, and logs out without deleting records', async () => {
     render(<AuthProvider><AuthProbe /></AuthProvider>)
     await screen.findByText('Signed out')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mobile PIN sign in' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     await screen.findByText('admin:local-store')
     expect(JSON.parse(sessionStorage.getItem('grosari:offline-session'))).toMatchObject({
       id: 'local-owner',
-      mobileNumber: '+639171234567',
+      username: 'mariacru1',
     })
     expect(mockSupabase.auth.getUser).toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     await screen.findByText('Signed out')
     expect(sessionStorage.getItem('grosari:offline-session')).toBeNull()
-    expect(await db.localPinAuth.get('+639171234567')).toMatchObject({ userId: 'local-owner' })
+    expect(await db.localUserAuth.get('mariacru1')).toMatchObject({ userId: 'local-owner' })
   })
 
-  it('rejects an incorrect PIN without establishing a session', async () => {
-    render(<AuthProvider><AuthProbe pin="999999" /></AuthProvider>)
+  it('rejects an incorrect password without establishing a session', async () => {
+    render(<AuthProvider><AuthProbe password="WrongPass9" /></AuthProvider>)
     await screen.findByText('Signed out')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mobile PIN sign in' }))
-    expect((await screen.findByRole('alert')).textContent).toMatch(/invalid pin/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Invalid username or password/i)
     expect(screen.getByText('Signed out')).toBeTruthy()
     expect(sessionStorage.getItem('grosari:offline-session')).toBeNull()
   })

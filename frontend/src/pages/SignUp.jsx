@@ -1,46 +1,56 @@
-import { useEffect, useState } from 'react'
-import { Camera, CheckCircle2, Store, UserRound, X } from 'lucide-react'
+import { useState } from 'react'
+import {
+  Camera,
+  Check,
+  CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  MapPin,
+  ShieldCheck,
+  Store,
+  UserRound,
+  X,
+} from 'lucide-react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import PinInput from '../components/auth/PinInput'
-import PhilippineMobileInput from '../components/auth/PhilippineMobileInput'
-import { sendOtpCode, verifyOtpCode } from '../services/mobilePinAuth'
 import { fileToDataUrl, uploadUserAvatar, validateAvatarFile } from '../services/avatarStorage'
-import { isValidPhMobile, isValidPin, normalizePhMobile } from '../utils/phMobile'
+import {
+  isValidPassword,
+  isValidUsername,
+  normalizeUsername,
+  sanitizeUsernameInput,
+} from '../utils/authCredentials'
 import { normalizeNamePart } from '../utils/name'
 
+const BUSINESS_TYPES = ['Sari-Sari Store', 'Grocery', 'Mini Mart', 'Other']
+
 export default function SignUp() {
-  const { user, registerWithMobilePin } = useAuth()
+  const { user, registerWithUsernamePassword, activateUserSession } = useAuth()
   const navigate = useNavigate()
 
   const [storeName, setStoreName] = useState('')
+  const [businessType, setBusinessType] = useState('Sari-Sari Store')
+  const [address, setAddress] = useState('')
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
-  const [mobileInput, setMobileInput] = useState('')
-  const [otpCode, setOtpCode] = useState('')
-  const [otpSent, setOtpSent] = useState(false)
-  const [resendTimer, setResendTimer] = useState(0)
-  const [devOtpHint, setDevOtpHint] = useState('')
-  const [verificationToken, setVerificationToken] = useState('')
-  const [pin, setPin] = useState('')
-  const [confirmPin, setConfirmPin] = useState('')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [avatarFile, setAvatarFile] = useState(null)
   const [avatarPreview, setAvatarPreview] = useState('')
-  const [sendingOtp, setSendingOtp] = useState(false)
-  const [verifyingOtp, setVerifyingOtp] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const [statusMessage, setStatusMessage] = useState('')
+  const [pendingRecovery, setPendingRecovery] = useState(null)
+  const [copiedCode, setCopiedCode] = useState(false)
 
-  useEffect(() => {
-    if (resendTimer <= 0) return undefined
-    const timer = setInterval(() => {
-      setResendTimer((prev) => (prev <= 1 ? 0 : prev - 1))
-    }, 1000)
-    return () => clearInterval(timer)
-  }, [resendTimer])
-
-  if (user) return <Navigate to={user.needsStoreSelection ? '/stores' : user.needsOnboarding ? '/onboarding' : '/dashboard'} replace />
+  if (user && !pendingRecovery) {
+    return <Navigate to={user.needsStoreSelection ? '/stores' : user.needsOnboarding ? '/onboarding' : '/dashboard'} replace />
+  }
 
   async function handleAvatarChange(event) {
     setError('')
@@ -62,117 +72,139 @@ export default function SignUp() {
     setAvatarPreview('')
   }
 
-  async function handleSendOtp() {
-    setError('')
-    setStatusMessage('')
-    const normalized = normalizePhMobile(mobileInput)
-    if (!normalized) {
-      setError('Enter a valid Philippine mobile number.')
-      return
-    }
-    setSendingOtp(true)
+  async function handleCopyRecoveryCode() {
+    if (!pendingRecovery?.recoveryCode) return
     try {
-      const res = await sendOtpCode({ mobileNumber: normalized, purpose: 'signup' })
-      setOtpSent(true)
-      setResendTimer(Number(res.cooldownSeconds || 60))
-      setVerificationToken('')
-      if (res.devOtp) {
-        setDevOtpHint(String(res.devOtp))
-      } else {
-        setDevOtpHint('')
-      }
-      setStatusMessage(res.provider === 'dev_echo'
-        ? `Development-only code generated for ${normalized}. No SMS was sent.`
-        : `Verification code sent to ${normalized}.`)
-    } catch (err) {
-      setError(err.message || 'Unable to send OTP right now.')
-    } finally {
-      setSendingOtp(false)
+      await globalThis.navigator?.clipboard?.writeText(pendingRecovery.recoveryCode)
+      setCopiedCode(true)
+      setTimeout(() => setCopiedCode(false), 2500)
+    } catch {
+      /* clipboard may be unavailable in test/insecure contexts */
     }
   }
 
-  async function handleVerifyOtp() {
-    setError('')
-    setStatusMessage('')
-    const normalized = normalizePhMobile(mobileInput)
-    if (!normalized) {
-      setError('Enter a valid Philippine mobile number.')
-      return
-    }
-    if (!/^\d{6}$/.test(otpCode.trim())) {
-      setError('Enter the 6-digit One-Time Verification Code.')
-      return
-    }
-    setVerifyingOtp(true)
-    try {
-      const res = await verifyOtpCode({
-        mobileNumber: normalized,
-        code: otpCode.trim(),
-        purpose: 'signup',
-      })
-      if (!res.verificationToken) {
-        throw new Error('The verification service did not return a signed confirmation. Request a new code.')
-      }
-      setVerificationToken(res.verificationToken)
-      setStatusMessage('Mobile number verified. Choose your 6-digit PIN below.')
-    } catch (err) {
-      setError(err.message || 'Invalid verification code.')
-    } finally {
-      setVerifyingOtp(false)
-    }
+  function handleContinueToDashboard() {
+    if (!pendingRecovery?.user) return
+    const createdUser = pendingRecovery.user
+    setPendingRecovery(null)
+    activateUserSession(createdUser)
+    navigate(createdUser?.storeId ? '/dashboard' : '/onboarding', { replace: true })
   }
 
   async function handleSubmit(event) {
     event.preventDefault()
     setError('')
     if (!storeName.trim()) {
-      setError('Store name is required.')
-      return
+      return setError('Store name is required.')
     }
     if (!normalizeNamePart(firstName) || !normalizeNamePart(lastName)) {
-      setError('Owner first and last names are required.')
-      return
+      return setError('Owner first and last names are required.')
     }
-    if (!isValidPhMobile(mobileInput)) {
-      setError('Enter a valid Philippine mobile number.')
-      return
+    const cleanUsername = normalizeUsername(username)
+    if (!cleanUsername || !isValidUsername(username)) {
+      return setError('Username must be 3 to 12 English letters and numbers only.')
     }
-    if (!verificationToken && !/^\d{6}$/.test(otpCode.trim())) {
-      setError('Enter and verify your 6-digit OTP code first.')
-      return
+    if (!isValidPassword(password)) {
+      return setError('Password must be at least 6 characters and combine letters and numbers.')
     }
-    if (!isValidPin(pin)) {
-      setError('PIN must be exactly 6 numeric digits.')
-      return
-    }
-    if (pin !== confirmPin) {
-      setError('6-digit PIN confirmation does not match.')
-      return
+    if (password !== confirmPassword) {
+      return setError('Password confirmation does not match.')
     }
 
     setSubmitting(true)
     try {
-      const created = await registerWithMobilePin({
+      const outcome = await registerWithUsernamePassword({
+        deferSessionActivation: true,
         storeName: storeName.trim(),
+        businessType,
+        address: address.trim(),
         firstName,
         lastName,
-        mobileNumber: normalizePhMobile(mobileInput),
-        otpCode: otpCode.trim(),
-        verificationToken,
-        pin,
+        username: cleanUsername,
+        password,
       })
 
-      if (avatarFile && created?.id && created?.storeId) {
-        await uploadUserAvatar({ user: created, file: avatarFile }).catch(() => {})
+      const createdUser = outcome?.user || outcome
+      if (avatarFile && createdUser?.id && createdUser?.storeId) {
+        await uploadUserAvatar({ user: createdUser, file: avatarFile }).catch(() => {})
       }
 
-      navigate(created?.storeId ? '/dashboard' : '/onboarding', { replace: true })
+      if (outcome?.recoveryCode) {
+        setPendingRecovery({
+          user: createdUser,
+          recoveryCode: outcome.recoveryCode,
+          username: cleanUsername,
+        })
+      } else {
+        activateUserSession(createdUser)
+        navigate(createdUser?.storeId ? '/dashboard' : '/onboarding', { replace: true })
+      }
     } catch (err) {
       setError(err.message || 'Unable to create store account.')
     } finally {
       setSubmitting(false)
     }
   }
+
+  if (pendingRecovery) {
+    return (
+      <main className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 py-8 sm:px-8">
+        <section
+          aria-labelledby="recovery-card-title"
+          className="w-full max-w-lg rounded-3xl border border-emerald-200 bg-white p-6 shadow-soft sm:p-9"
+        >
+          <div className="mb-5 flex items-center gap-3">
+            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-emerald-100 text-emerald-700">
+              <ShieldCheck size={24} />
+            </span>
+            <div>
+              <h1 id="recovery-card-title" className="text-2xl font-black tracking-tight text-slate-950">
+                Save Your Recovery Code
+              </h1>
+              <p className="text-xs font-semibold text-emerald-700">
+                Account @{pendingRecovery.username} created
+              </p>
+            </div>
+          </div>
+
+          <p className="text-sm leading-6 text-slate-600">
+            Write down or save this one-time recovery code in a safe place. Since Grosari does not require email or SMS, you will need this code to reset your password if you forget it.
+          </p>
+
+          <div className="my-6 rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50/70 p-5 text-center">
+            <p className="text-[11px] font-bold uppercase tracking-widest text-emerald-700">
+              Personal Recovery Code
+            </p>
+            <p
+              data-testid="signup-recovery-code"
+              className="mt-2 select-all font-mono text-3xl font-black tracking-[0.2em] text-slate-950"
+            >
+              {pendingRecovery.recoveryCode}
+            </p>
+            <button
+              type="button"
+              onClick={handleCopyRecoveryCode}
+              className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-xl border border-emerald-300 bg-white px-4 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
+            >
+              {copiedCode ? <><Check size={14} /> Copied!</> : <><Copy size={14} /> Copy Code</>}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleContinueToDashboard}
+            className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-sari-700 px-4 text-sm font-bold text-white shadow-sm hover:bg-sari-800 focus:outline-none focus:ring-4 focus:ring-sari-100"
+          >
+            <CheckCircle2 size={17} /> I have saved my recovery code
+          </button>
+        </section>
+      </main>
+    )
+  }
+
+  const trimmedUsername = username.trim()
+  const usernameValid = !trimmedUsername || isValidUsername(trimmedUsername)
+  const passwordValid = !password || isValidPassword(password)
 
   return (
     <main className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 py-8 sm:px-8">
@@ -188,7 +220,7 @@ export default function SignUp() {
         <div className="mb-6">
           <h1 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Create your store account</h1>
           <p className="mt-1.5 text-sm leading-6 text-slate-500">
-            Verify your Philippine mobile number once with a 6-digit OTP, then sign in daily using only your mobile number and 6-digit PIN.
+            Set up your store with a simple username and password — no SMS or email verification needed.
           </p>
         </div>
 
@@ -196,11 +228,6 @@ export default function SignUp() {
           {error && (
             <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
               {error}
-            </div>
-          )}
-          {statusMessage && (
-            <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
-              {statusMessage}
             </div>
           )}
 
@@ -240,7 +267,7 @@ export default function SignUp() {
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <label className="block">
+            <label className="block sm:col-span-2">
               <span className="mb-1.5 block text-sm font-semibold text-slate-700">Store Name</span>
               <span className="relative block">
                 <Store size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -287,100 +314,111 @@ export default function SignUp() {
                 />
               </span>
             </label>
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Business Type</span>
+              <select
+                value={businessType}
+                onChange={(e) => setBusinessType(e.target.value)}
+                className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
+              >
+                {BUSINESS_TYPES.map((type) => (
+                  <option key={type} value={type}>{type}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Store Address (Optional)</span>
+              <span className="relative block">
+                <MapPin size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Barangay / City"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-3 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
+                />
+              </span>
+            </label>
           </div>
 
-          {/* Mobile Number + OTP Request */}
-          <div>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <div className="min-w-0 flex-1">
-                <PhilippineMobileInput
-                  id="signup-mobile"
-                  value={mobileInput}
-                  onChange={(value) => {
-                    setMobileInput(value)
-                    setVerificationToken('')
-                    setOtpCode('')
-                    setOtpSent(false)
-                    setDevOtpHint('')
-                    setResendTimer(0)
-                  }}
-                />
-              </div>
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-semibold text-slate-700">Username</span>
+            <span className="relative block">
+              <KeyRound size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                id="signup-username"
+                type="text"
+                required
+                maxLength={12}
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(sanitizeUsernameInput(e.target.value))}
+                placeholder="e.g. nanaynena1"
+                className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-3 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
+              />
+            </span>
+            <span className={`mt-1 block text-xs ${usernameValid ? 'text-slate-500' : 'font-semibold text-rose-600'}`}>
+              3–12 English letters and numbers only (no spaces or symbols).{trimmedUsername ? ` Handle: @${trimmedUsername.toLowerCase()}` : ''}
+            </span>
+          </label>
+
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-semibold text-slate-700">Password</span>
+            <span className="relative block">
+              <Lock size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                id="signup-password"
+                type={showPassword ? 'text' : 'password'}
+                required
+                maxLength={64}
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 6 chars with letters & numbers"
+                className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
+              />
               <button
                 type="button"
-                disabled={sendingOtp || resendTimer > 0}
-                onClick={handleSendOtp}
-                className="min-h-12 w-full shrink-0 rounded-xl border border-sari-200 bg-sari-50 px-3.5 text-xs font-bold text-sari-800 hover:bg-sari-100 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword((prev) => !prev)}
+                className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
-                {sendingOtp
-                  ? 'Sending…'
-                  : resendTimer > 0
-                    ? `Resend (${resendTimer}s)`
-                    : otpSent
-                      ? 'Resend OTP'
-                      : 'Send OTP'}
+                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
               </button>
-            </div>
-          </div>
+            </span>
+            <span className={`mt-1 block text-xs ${passwordValid ? 'text-slate-500' : 'font-semibold text-rose-600'}`}>
+              Combine English letters and numbers (minimum 6 characters).
+            </span>
+          </label>
 
-          {/* 6-Digit OTP Input */}
-          {(otpSent || verificationToken) && (
-            <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="signup-otp" className="text-sm font-semibold text-slate-700">
-                  6-Digit One-Time Verification Code
-                </label>
-                {verificationToken && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                    <CheckCircle2 size={12} /> Verified
-                  </span>
-                )}
-              </div>
-              <div className="mt-2 flex gap-2">
-                <input
-                  id="signup-otp"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="Enter 6-digit OTP"
-                  className="min-h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3.5 text-center text-base font-black tracking-[0.35em] outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
-                />
-                {!verificationToken && (
-                  <button
-                    type="button"
-                    disabled={verifyingOtp || otpCode.length !== 6}
-                    onClick={handleVerifyOtp}
-                    className="min-h-11 rounded-xl bg-slate-900 px-4 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-                  >
-                    {verifyingOtp ? 'Verifying…' : 'Verify Code'}
-                  </button>
-                )}
-              </div>
-              {devOtpHint && (
-                <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
-                  Development-only code (no SMS sent): <span className="font-mono">{devOtpHint}</span>
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* Create & Confirm 6-Digit PIN */}
-          <PinInput
-            id="signup-pin"
-            name="pin"
-            label="Enter your PIN"
-            value={pin}
-            onChange={setPin}
-          />
-          <PinInput
-            id="signup-confirm-pin"
-            name="confirm-pin"
-            label="Confirm your PIN"
-            value={confirmPin}
-            onChange={setConfirmPin}
-          />
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-semibold text-slate-700">Confirm Password</span>
+            <span className="relative block">
+              <Lock size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                id="signup-confirm-password"
+                type={showConfirmPassword ? 'text' : 'password'}
+                required
+                maxLength={64}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter your password"
+                className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
+              />
+              <button
+                type="button"
+                aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                onClick={() => setShowConfirmPassword((prev) => !prev)}
+                className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+              </button>
+            </span>
+          </label>
 
           <button
             type="submit"

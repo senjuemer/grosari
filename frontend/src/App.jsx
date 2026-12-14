@@ -32,9 +32,9 @@ return <Suspense fallback={<RouteFallback />}><Routes>
   <Route path="/login" element={<Login/>}/>
   <Route path="/signup" element={<SignUp/>}/>
   <Route path="/register" element={<Navigate to="/signup" replace/>}/>
-  <Route path="/forgot-pin" element={<ForgotPassword/>}/>
-  <Route path="/forgot-password" element={<Navigate to="/forgot-pin" replace/>}/>
-  <Route path="/reset-password" element={<Navigate to="/forgot-pin" replace/>}/>
+  <Route path="/forgot-password" element={<ForgotPassword/>}/>
+  <Route path="/forgot-pin" element={<Navigate to="/forgot-password" replace/>}/>
+  <Route path="/reset-password" element={<Navigate to="/forgot-password" replace/>}/>
   <Route element={<ProtectedRoute/>}>
     <Route path="/stores" element={<StoreSelection/>}/>
     <Route path="/onboarding" element={<Onboarding/>}/>

@@ -3,13 +3,17 @@ import { storeIdSourceFromPaths } from '../storeAuthorization.js'
 import { getSupabaseRequestContext, clearSupabaseRequestContext } from '../supabaseRequestContext.js'
 import { createResourceWriteQueue } from '../utils/storeWriteQueue.js'
 import { isSupportedEntityId } from '../supabaseClient.js'
-import { isValidPin, normalizePhMobile, toDbPhMobile } from '../utils/phMobile.js'
+import { toDbPhMobile } from '../utils/phMobile.js'
+import {
+  hashPasswordScrypt,
+  isValidPassword,
+  normalizeUsername,
+} from '../utils/authCredentials.js'
 import {
   AVATAR_BUCKET,
   buildStorageObjectPath,
   dbId,
   GCASH_QR_BUCKET,
-  hashPinHex,
   removeFromStorageBucket,
   sanitizeProductRow,
   sanitizeStoreRow,
@@ -688,7 +692,7 @@ export function createCatalogWrites({
           .update({ profile_picture: nextPath, updated_at: new Date().toISOString() })
           .eq('store_id', dbId(storeId))
           .eq('user_id', dbId(userId))
-          .select('user_id,store_id,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
+          .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
           .single()
         if (error || !data) {
           if (imageDataUrl && nextPath) await removeFromStorageBucket(client, { bucket: AVATAR_BUCKET, path: nextPath })
@@ -736,7 +740,7 @@ export function createCatalogWrites({
           .update({ profile_picture: null, updated_at: new Date().toISOString() })
           .eq('store_id', dbId(storeId))
           .eq('user_id', dbId(userId))
-          .select('user_id,store_id,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
+          .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
           .single()
         if (error || !data) return res.status(503).json({ message: 'Could not clear profile picture.' })
         readCache?.invalidatePrefix(`store:${storeId}:`)
@@ -749,53 +753,73 @@ export function createCatalogWrites({
     },
   )
 
-  // POST /stores/:storeId/staff -> Owner creates a cashier in `users`
+  // POST /stores/:storeId/staff -> Owner creates a cashier in `users` using username + password
   router.post(
     '/stores/:storeId/staff',
     authStack.requireSupabaseAuth,
     authStack.requireStorePermission(store, 'staff.manage'),
     async (req, res, next) => {
       try {
-        const { firstName, lastName, mobileNumber, pin } = req.body || {}
+        const { firstName, lastName, username, password } = req.body || {}
         const cleanFirst = String(firstName || '').trim().slice(0, 60)
         const cleanLast = String(lastName || '').trim().slice(0, 60)
-        const normalizedMobile = normalizePhMobile(mobileNumber)
-        if (!cleanFirst || !cleanLast || !normalizedMobile || !isValidPin(pin)) {
-          return res.status(400).json({ message: 'Valid name, Philippine mobile number, and 6-digit PIN are required.' })
+        const cleanUsername = normalizeUsername(username)
+        if (!cleanFirst || !cleanLast || !cleanUsername || !isValidPassword(password)) {
+          return res.status(400).json({
+            message: 'Valid name, username (3-12 letters/numbers), and password (letters + numbers, min 6 chars) are required.',
+          })
         }
 
         const storeId = req.storeAuthorization.storeId
         const sid = dbId(storeId)
-        const dbMobile = toDbPhMobile(normalizedMobile)
         const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
         const nowIso = new Date().toISOString()
 
-        const existing = await client.from('users').select('user_id').eq('mobile_number', dbMobile).maybeSingle()
+        const existing = await client.from('users').select('user_id').eq('username', cleanUsername).maybeSingle()
+        if (existing?.error) {
+          return res.status(503).json({ message: 'Could not check username availability.' })
+        }
         if (existing?.data) {
-          return res.status(409).json({ message: 'An account with this mobile number already exists.' })
+          return res.status(409).json({ message: 'An account with this username already exists.' })
         }
 
+        const passwordHash = hashPasswordScrypt(password)
         const inserted = await client
           .from('users')
           .insert({
             store_id: sid,
-            mobile_number: dbMobile,
+            username: cleanUsername,
+            mobile_number: null,
             first_name: cleanFirst,
             last_name: cleanLast,
             role: 'cashier',
             status: 'active',
-            pin_hash_hex: '0'.repeat(64),
+            password_hash: passwordHash,
+            recovery_code_hash: null,
+            pin_hash_hex: null,
             created_at: nowIso,
             updated_at: nowIso,
           })
-          .select('user_id,store_id,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
+          .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
           .single()
 
         if (inserted.error || !inserted.data) {
+          if (inserted.error?.code === '23505') {
+            return res.status(409).json({ message: 'An account with this username already exists.' })
+          }
           return res.status(503).json({ message: 'Could not create cashier account.' })
         }
-        const pinHash = hashPinHex(pin, inserted.data.user_id)
-        await client.from('users').update({ pin_hash_hex: pinHash }).eq('user_id', inserted.data.user_id)
+
+        if (client?.isMysql10Table || client?.defaultSyncStatus === 'pending') {
+          await client.from('sync').insert({
+            store_id: sid,
+            pos_id: null,
+            entity_type: 'user',
+            status: 'pending',
+            created_at: nowIso,
+            synced_at: null,
+          }).catch(() => {})
+        }
 
         readCache?.invalidatePrefix(`store:${storeId}:`)
         return res.status(201).json({ data: sanitizeUserRow(inserted.data) })
@@ -807,7 +831,7 @@ export function createCatalogWrites({
     },
   )
 
-  // PATCH /stores/:storeId/staff/:userId -> Owner updates cashier info, status, or PIN in `users`
+  // PATCH /stores/:storeId/staff/:userId -> Owner updates cashier info, username, status, or password in `users`
   router.patch(
     '/stores/:storeId/staff/:userId',
     authStack.requireSupabaseAuth,
@@ -821,28 +845,37 @@ export function createCatalogWrites({
         const patch = { updated_at: new Date().toISOString() }
         if (body.firstName !== undefined) patch.first_name = String(body.firstName || '').trim().slice(0, 60)
         if (body.lastName !== undefined) patch.last_name = String(body.lastName || '').trim().slice(0, 60)
-        if (body.mobileNumber !== undefined) {
-          const dbMobile = toDbPhMobile(body.mobileNumber)
-          if (!dbMobile) return res.status(400).json({ message: 'Valid Philippine mobile number is required.' })
-          patch.mobile_number = dbMobile
+        const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
+        if (body.username !== undefined) {
+          const cleanUsername = normalizeUsername(body.username)
+          if (!cleanUsername) {
+            return res.status(400).json({ message: 'Username must be 3 to 12 English letters and numbers only.' })
+          }
+          const dup = await client.from('users').select('user_id').eq('username', cleanUsername).maybeSingle()
+          if (dup?.error) return res.status(503).json({ message: 'Could not verify username.' })
+          if (dup?.data && String(dup.data.user_id) !== String(dbId(userId))) {
+            return res.status(409).json({ message: 'An account with this username already exists.' })
+          }
+          patch.username = cleanUsername
         }
         if (body.status !== undefined) {
           const cleanStatus = body.status === 'inactive' ? 'disabled' : body.status
           if (!['active', 'disabled'].includes(cleanStatus)) return res.status(400).json({ message: 'Invalid status.' })
           patch.status = cleanStatus
         }
-        if (body.pin !== undefined) {
-          if (!isValidPin(body.pin)) return res.status(400).json({ message: 'PIN must be 6 digits.' })
-          patch.pin_hash_hex = hashPinHex(body.pin, dbId(userId))
+        if (body.password !== undefined) {
+          if (!isValidPassword(body.password)) {
+            return res.status(400).json({ message: 'Password must be at least 6 characters and combine letters and numbers.' })
+          }
+          patch.password_hash = hashPasswordScrypt(body.password)
         }
-        const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
         const { data, error } = await client
           .from('users')
           .update(patch)
           .eq('store_id', dbId(storeId))
           .eq('user_id', dbId(userId))
           .eq('role', 'cashier')
-          .select('user_id,store_id,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
+          .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
           .single()
         if (error || !data) return res.status(503).json({ message: 'Could not update staff account.' })
         readCache?.invalidatePrefix(`store:${storeId}:`)

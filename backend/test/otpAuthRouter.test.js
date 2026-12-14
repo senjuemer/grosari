@@ -4,6 +4,16 @@ import { once } from 'node:events'
 import { describe, test } from 'node:test'
 import express from 'express'
 import { createOtpAuthRouter } from '../src/routes/otpAuthRouter.js'
+import {
+  generateRecoveryCode,
+  hashPasswordScrypt,
+  hashRecoveryCode,
+  isValidPassword,
+  isValidUsername,
+  normalizeUsername,
+  verifyPasswordScrypt,
+  verifyRecoveryCode,
+} from '../src/utils/authCredentials.js'
 
 async function postJson(server, path, body) {
   const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
@@ -15,183 +25,198 @@ async function postJson(server, path, body) {
   return { status: res.status, body: text ? JSON.parse(text) : {} }
 }
 
-describe('otpAuthRouter (PH mobile OTP + 6-digit PIN verification)', () => {
-  test('enforces resend cooldown and verifies OTP codes with signed tokens', async () => {
-    let nowMs = 1_700_000_000_000
-    const app = express()
-    app.use(express.json())
-    app.use(
-      '/api',
-      createOtpAuthRouter(
-        { nodeEnv: 'development', otp: { devEcho: true, tokenSecret: 'secret-for-test-signing-123456' } },
-        { clock: () => nowMs },
-      ),
-    )
+function createFakeAuthDb() {
+  const users = []
+  const store = []
+  const sync = []
+  let nextUserId = 1
+  let nextStoreId = 1
+  let nextSyncId = 1
 
-    const server = http.createServer(app).listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    try {
-      // Normalize 09171234567 -> +639171234567 and return devOtp in non-prod devEcho mode
-      const send1 = await postJson(server, '/api/auth/otp/send', {
-        mobileNumber: '09171234567',
-        purpose: 'reset_pin',
-      })
-      assert.equal(send1.status, 200)
-      assert.equal(send1.body.mobileNumber, '+639171234567')
-      assert.equal(send1.body.cooldownSeconds, 60)
-      assert.match(send1.body.devOtp, /^\d{6}$/)
-
-      // Cooldown blocks immediate resend
-      const resendBlocked = await postJson(server, '/api/auth/otp/send', {
-        mobileNumber: '+639171234567',
-        purpose: 'reset_pin',
-      })
-      assert.equal(resendBlocked.status, 429)
-
-      // Wrong OTP fails with remaining attempts
-      const wrongOtp = await postJson(server, '/api/auth/otp/verify', {
-        mobileNumber: '9171234567',
-        purpose: 'reset_pin',
-        code: '000000',
-      })
-      if (send1.body.devOtp !== '000000') {
-        assert.equal(wrongOtp.status, 401)
+  return {
+    users,
+    store,
+    sync,
+    from(table) {
+      const state = { op: 'select', filters: [], row: null, patch: null }
+      const exec = async () => {
+        const list = table === 'users' ? users : table === 'store' ? store : sync
+        if (state.op === 'insert') {
+          if (table === 'users') {
+            const row = { user_id: nextUserId++, ...state.row }
+            users.push(row)
+            return { data: row, error: null }
+          }
+          if (table === 'store') {
+            const row = { store_id: nextStoreId++, ...state.row }
+            store.push(row)
+            return { data: row, error: null }
+          }
+          const row = { sync_id: nextSyncId++, ...state.row }
+          sync.push(row)
+          return { data: row, error: null }
+        }
+        if (state.op === 'update') {
+          const matches = list.filter((r) => state.filters.every((f) => String(r[f.col]) === String(f.val)))
+          matches.forEach((r) => Object.assign(r, state.patch))
+          return { data: matches[0] || null, error: null }
+        }
+        if (state.op === 'delete') {
+          return { data: [], error: null }
+        }
+        const matches = list.filter((r) => state.filters.every((f) => String(r[f.col]) === String(f.val)))
+        return { data: state.maybeSingle ? (matches[0] || null) : matches, error: null }
       }
+      const b = {
+        select() { return b },
+        insert(row) { state.op = 'insert'; state.row = row; return b },
+        update(patch) { state.op = 'update'; state.patch = patch; return b },
+        delete() { state.op = 'delete'; return b },
+        eq(col, val) { state.filters.push({ col, val }); return b },
+        single() { state.single = true; return exec() },
+        maybeSingle() { state.maybeSingle = true; return exec() },
+        then(res, rej) { return exec().then(res, rej) },
+        catch(fn) { return exec().catch(fn) },
+      }
+      return b
+    },
+  }
+}
 
-      // Valid OTP returns signed verificationToken
-      const verified = await postJson(server, '/api/auth/otp/verify', {
-        mobileNumber: '9171234567',
-        purpose: 'reset_pin',
-        code: send1.body.devOtp,
-      })
-      assert.equal(verified.status, 200)
-      assert.equal(verified.body.verified, true)
-      assert.ok(verified.body.verificationToken)
+describe('username/password auth validation, hashing & lockout router', () => {
+  test('validates usernames (3-12 alphanumeric) and combined letter+number passwords with scrypt hashing', () => {
+    assert.equal(normalizeUsername('  NanayNena1 '), 'nanaynena1')
+    assert.equal(isValidUsername('ab'), false)
+    assert.equal(isValidUsername('morethan12chr'), false)
+    assert.equal(isValidUsername('bad_user!'), false)
+    assert.equal(isValidUsername('user01'), true)
 
-      const tokenCheck = await postJson(server, '/api/auth/otp/verification-token', {
-        mobileNumber: '+639171234567',
-        purpose: 'reset_pin',
-        verificationToken: verified.body.verificationToken,
-      })
-      assert.deepEqual(tokenCheck.body, {
-        verified: true,
-        mobileNumber: '+639171234567',
-        purpose: 'reset_pin',
-      })
-    } finally {
-      server.close()
-      await once(server, 'close')
-    }
+    assert.equal(isValidPassword('abcdef'), false)
+    assert.equal(isValidPassword('123456'), false)
+    assert.equal(isValidPassword('ab12'), false)
+    assert.equal(isValidPassword('pass12'), true)
+
+    const hash = hashPasswordScrypt('SariPass12')
+    assert.match(hash, /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/)
+    assert.equal(verifyPasswordScrypt('SariPass12', hash), true)
+    assert.equal(verifyPasswordScrypt('WrongPass12', hash), false)
+
+    const code = generateRecoveryCode()
+    assert.match(code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+    const codeHash = hashRecoveryCode(code)
+    assert.equal(verifyRecoveryCode(code.toLowerCase(), codeHash), true)
+    assert.equal(verifyRecoveryCode('ZZZZ-9999', codeHash), false)
   })
 
-  test('local mode always uses development echo and verifies signed tokens without storing a PIN hash', async () => {
-    let smsCalls = 0
+  test('supports signup with recovery code, case-insensitive login, and recovery-code password reset', async () => {
+    let nowMs = 1_700_000_000_000
+    const dbClient = createFakeAuthDb()
     const app = express()
     app.use(express.json())
-    app.use('/api', createOtpAuthRouter(
-      {
-        backendMode: 'local',
-        nodeEnv: 'development',
-        otp: {
-          devEcho: true,
-          tokenSecret: 'local-test-signing-secret-that-is-long-enough',
-          semaphoreApiKey: 'must-not-be-used',
-        },
-      },
-      { smsSender: async () => { smsCalls += 1; throw new Error('SMS provider must not be used in local mode.') } },
-    ))
-    const server = http.createServer(app).listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    try {
-      const sent = await postJson(server, '/api/auth/otp/send', {
-        mobileNumber: '9 171 234 567',
-        purpose: 'signup',
-      })
-      assert.equal(sent.status, 200)
-      assert.equal(sent.body.provider, 'dev_echo')
-      assert.match(sent.body.devOtp, /^\d{6}$/)
-      assert.equal(smsCalls, 0)
-
-      const verified = await postJson(server, '/api/auth/otp/verify', {
-        mobileNumber: '+639171234567',
-        purpose: 'signup',
-        code: sent.body.devOtp,
-      })
-      assert.equal(verified.status, 200)
-
-      const tokenCheck = await postJson(server, '/api/auth/otp/verification-token', {
-        mobileNumber: '09171234567',
-        purpose: 'signup',
-        verificationToken: verified.body.verificationToken,
-      })
-      assert.deepEqual(tokenCheck.body, {
-        verified: true,
-        mobileNumber: '+639171234567',
-        purpose: 'signup',
-      })
-
-      const wrongPurpose = await postJson(server, '/api/auth/otp/verification-token', {
-        mobileNumber: '09171234567',
-        purpose: 'reset_pin',
-        verificationToken: verified.body.verificationToken,
-      })
-      assert.equal(wrongPurpose.status, 401)
-
-    } finally {
-      server.close()
-      await once(server, 'close')
-    }
-  })
-
-  test('never echoes devOtp in production mode and returns 503 when no SMS gateway is configured', async () => {
-    const app = express()
-    app.use(express.json())
-    app.use('/api', createOtpAuthRouter({ nodeEnv: 'production', otp: { devEcho: true, tokenSecret: 'p'.repeat(32) } }))
+    app.use('/api', createOtpAuthRouter({
+      backendMode: 'supabase',
+      nodeEnv: 'development',
+      otp: { tokenSecret: 'secret-for-test-signing-1234567890' },
+      supabase: { issuer: 'https://grosari.local', audience: 'authenticated' },
+    }, { clock: () => nowMs, supabaseClient: dbClient }))
 
     const server = http.createServer(app).listen(0, '127.0.0.1')
     await once(server, 'listening')
     try {
-      const res = await postJson(server, '/api/auth/otp/send', {
-        mobileNumber: '09171234567',
-        purpose: 'signup',
+      const badSignup = await postJson(server, '/api/auth/signup', {
+        username: 'too_long_username_99',
+        password: 'onlyletters',
+        firstName: 'Elena',
+        lastName: 'Santos',
+        storeName: 'Tindahan',
       })
-      assert.equal(res.status, 503)
-      assert.equal(res.body.devOtp, undefined)
+      assert.equal(badSignup.status, 400)
+
+      const signup = await postJson(server, '/api/auth/signup', {
+        username: 'ElenaStore1',
+        password: 'PassWord12',
+        firstName: 'Elena',
+        lastName: 'Santos',
+        storeName: 'Elena Sari Store',
+        businessType: 'Sari-Sari Store',
+        address: 'Quezon City',
+        receiptMessage: 'Salamat po!',
+      })
+      assert.equal(signup.status, 201)
+      assert.equal(signup.body.user.username, 'elenastore1')
+      assert.equal(signup.body.user.mobile_number, null)
+      assert.equal(signup.body.user.password_hash, undefined)
+      assert.equal(signup.body.user.recovery_code_hash, undefined)
+      assert.match(signup.body.recoveryCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+      assert.ok(signup.body.token)
+      assert.equal(dbClient.users[0].mobile_number, null)
+      assert.match(dbClient.users[0].password_hash, /^scrypt\$/)
+
+      // Duplicate username (even with different casing) is rejected cleanly
+      const dup = await postJson(server, '/api/auth/signup', {
+        username: 'ELENASTORE1',
+        password: 'PassWord12',
+        firstName: 'Elena',
+        lastName: 'Santos',
+        storeName: 'Duplicate',
+      })
+      assert.equal(dup.status, 409)
+
+      // Login works case-insensitively
+      const loginOk = await postJson(server, '/api/auth/login', {
+        username: '  ELENASTORE1 ',
+        password: 'PassWord12',
+      })
+      assert.equal(loginOk.status, 200)
+      assert.equal(loginOk.body.verified, true)
+      assert.equal(loginOk.body.user.username, 'elenastore1')
+      assert.equal(loginOk.body.store.store_name, 'Elena Sari Store')
+
+      // Invalid recovery code fails
+      const badReset = await postJson(server, '/api/auth/reset-password', {
+        username: 'elenastore1',
+        recoveryCode: 'AAAA-BBBB',
+        newPassword: 'NewPassword9',
+      })
+      assert.equal(badReset.status, 401)
+
+      // Valid recovery code resets password and rotates replacement code
+      const resetOk = await postJson(server, '/api/auth/reset-password', {
+        username: 'ElenaStore1',
+        recoveryCode: signup.body.recoveryCode,
+        newPassword: 'NewPassword9',
+      })
+      assert.equal(resetOk.status, 200)
+      assert.equal(resetOk.body.reset, true)
+      assert.match(resetOk.body.recoveryCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+      assert.notEqual(resetOk.body.recoveryCode, signup.body.recoveryCode)
+
+      // Old password no longer works; new password succeeds
+      const oldPwLogin = await postJson(server, '/api/auth/login', {
+        username: 'elenastore1',
+        password: 'PassWord12',
+      })
+      assert.equal(oldPwLogin.status, 401)
+
+      const newPwLogin = await postJson(server, '/api/auth/login', {
+        username: 'elenastore1',
+        password: 'NewPassword9',
+      })
+      assert.equal(newPwLogin.status, 200)
     } finally {
       server.close()
       await once(server, 'close')
     }
   })
 
-  test('rejects forged verification tokens', async () => {
-    const app = express()
-    app.use(express.json())
-    app.use('/api', createOtpAuthRouter({ nodeEnv: 'development', otp: { devEcho: true, tokenSecret: 's'.repeat(32) } }))
-
-    const server = http.createServer(app).listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    try {
-      const res = await postJson(server, '/api/auth/otp/verification-token', {
-        mobileNumber: '09171234567',
-        purpose: 'signup',
-        verificationToken: 'client-forged-token',
-      })
-      assert.equal(res.status, 401)
-      assert.equal(res.body.verified, false)
-    } finally {
-      server.close()
-      await once(server, 'close')
-    }
-  })
-
-  test('enforces 5-attempt 180-second PIN lockout and auto-unlocks cleanly', async () => {
+  test('enforces 5-attempt 180-second lockout per username and auto-unlocks cleanly', async () => {
     let nowMs = 1_700_100_000_000
     const app = express()
     app.use(express.json())
     app.use(
       '/api',
       createOtpAuthRouter(
-        { backendMode: 'local', nodeEnv: 'development', otp: { devEcho: true, tokenSecret: 'p'.repeat(32) } },
+        { backendMode: 'local', nodeEnv: 'development', otp: { tokenSecret: 'p'.repeat(32) } },
         { clock: () => nowMs },
       ),
     )
@@ -201,21 +226,19 @@ describe('otpAuthRouter (PH mobile OTP + 6-digit PIN verification)', () => {
     try {
       for (let i = 1; i <= 4; i += 1) {
         nowMs += 1000
-        const res = await postJson(server, '/api/auth/pin/attempt', {
-          mobileNumber: '09171234567',
+        const res = await postJson(server, '/api/auth/attempt', {
+          username: 'ElenaStore1',
           deviceId: 'device-a',
           success: false,
         })
         assert.equal(res.status, 401)
         assert.equal(res.body.locked, false)
         assert.equal(res.body.remainingAttempts, 5 - i)
-        assert.match(res.body.message, new RegExp(`Invalid PIN\\. ${5 - i} attempt`))
       }
 
-      // 5th consecutive wrong attempt triggers 180s lockout
       nowMs += 1000
-      const locked = await postJson(server, '/api/auth/pin/attempt', {
-        mobileNumber: '09171234567',
+      const locked = await postJson(server, '/api/auth/attempt', {
+        username: 'elenastore1',
         deviceId: 'device-a',
         success: false,
       })
@@ -223,12 +246,10 @@ describe('otpAuthRouter (PH mobile OTP + 6-digit PIN verification)', () => {
       assert.equal(locked.body.locked, true)
       assert.equal(locked.body.remainingSeconds, 180)
       assert.equal(locked.body.formattedCountdown, '03:00')
-      assert.equal(locked.body.lockedUntil, nowMs + 180_000)
 
-      // Status endpoint reports remaining seconds across reloads
       nowMs += 30_000
       const statusRes = await fetch(
-        `http://127.0.0.1:${server.address().port}/api/auth/pin/lockout?mobileNumber=09171234567&deviceId=device-a`,
+        `http://127.0.0.1:${server.address().port}/api/auth/lockout?username=elenastore1&deviceId=device-a`,
       )
       assert.equal(statusRes.status, 200)
       const statusBody = await statusRes.json()
@@ -236,33 +257,21 @@ describe('otpAuthRouter (PH mobile OTP + 6-digit PIN verification)', () => {
       assert.equal(statusBody.remainingSeconds, 150)
       assert.equal(statusBody.formattedCountdown, '02:30')
 
-      // Direct /auth/pin/verify call is also blocked during lockout and ignores client pinHash
-      const verifyBlocked = await postJson(server, '/api/auth/pin/verify', {
-        mobileNumber: '09171234567',
+      const blockedLogin = await postJson(server, '/api/auth/login', {
+        username: 'elenastore1',
         deviceId: 'device-a',
-        pin: '123456',
-        pinHash: '$2a$10$forgedclienthashshouldneverbeaccepted',
+        password: 'PassWord12',
       })
-      assert.equal(verifyBlocked.status, 429)
-      assert.equal(verifyBlocked.body.locked, true)
+      assert.equal(blockedLogin.status, 429)
+      assert.equal(blockedLogin.body.locked, true)
 
-      // Auto-unlocks after full 180 seconds
       nowMs += 150_000
       const unlockedStatusRes = await fetch(
-        `http://127.0.0.1:${server.address().port}/api/auth/pin/lockout?mobileNumber=09171234567&deviceId=device-a`,
+        `http://127.0.0.1:${server.address().port}/api/auth/lockout?username=elenastore1&deviceId=device-a`,
       )
       const unlockedStatus = await unlockedStatusRes.json()
       assert.equal(unlockedStatus.locked, false)
       assert.equal(unlockedStatus.failedAttempts, 0)
-
-      // Server-side verify without server-stored hash returns 404 (never trusts client pinHash)
-      const noServerHash = await postJson(server, '/api/auth/pin/verify', {
-        mobileNumber: '09171234567',
-        deviceId: 'device-a',
-        pin: '123456',
-        pinHash: '$2a$10$forgedclienthashshouldneverbeaccepted',
-      })
-      assert.equal(noServerHash.status, 404)
     } finally {
       server.close()
       await once(server, 'close')

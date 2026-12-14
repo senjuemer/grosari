@@ -108,7 +108,7 @@ export function createStoreReads({
       const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
       const { data, error } = await client
         .from('users')
-        .select('user_id,store_id,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
+        .select('user_id,store_id,username,mobile_number,first_name,last_name,profile_picture,role,status,created_at,updated_at')
         .eq('store_id', dbId(storeId))
         .order('user_id')
 
