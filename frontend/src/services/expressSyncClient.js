@@ -35,10 +35,20 @@ async function apiJson(path, { method = 'GET', body = null, fetchImpl = globalTh
     })
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) {
+      if (response.status === 401) {
+        return {
+          data: null,
+          error: {
+            code: 'SESSION_EXPIRED',
+            status: 401,
+            message: 'Your session has expired. Please sign out and sign in again.',
+          },
+        }
+      }
       return {
         data: null,
         error: {
-          code: payload?.error?.code || payload?.error || (response.status === 409 ? '23505' : response.status === 401 ? 'PGRST301' : 'API_ERROR'),
+          code: payload?.error?.code || payload?.error || (response.status === 409 ? '23505' : 'API_ERROR'),
           status: response.status,
           message: payload?.error?.message || payload?.message || `Request failed (${response.status})`,
         },

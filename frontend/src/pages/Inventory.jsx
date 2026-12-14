@@ -80,9 +80,11 @@ export default function Inventory() {
     void load({ isActive }).catch(() => {})
     const onSync = () => { void load({ isActive }).catch(() => {}) }
     window.addEventListener('grosari:sync-completed', onSync)
+    window.addEventListener('grosari:remote-sync', onSync)
     return () => {
       active = false
       window.removeEventListener('grosari:sync-completed', onSync)
+      window.removeEventListener('grosari:remote-sync', onSync)
     }
   }, [load])
   const notify = (text) => { setMessage(text); setTimeout(() => setMessage(''), 2800) }

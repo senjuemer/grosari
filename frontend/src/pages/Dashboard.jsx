@@ -80,9 +80,11 @@ export default function Dashboard() {
     void loadData()
     const onSync = () => { void loadData() }
     window.addEventListener('grosari:sync-completed', onSync)
+    window.addEventListener('grosari:remote-sync', onSync)
     window.addEventListener('grosari:store-profile-updated', onSync)
     return () => {
       window.removeEventListener('grosari:sync-completed', onSync)
+      window.removeEventListener('grosari:remote-sync', onSync)
       window.removeEventListener('grosari:store-profile-updated', onSync)
     }
   }, [loadData])

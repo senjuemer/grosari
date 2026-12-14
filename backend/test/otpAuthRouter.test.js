@@ -515,6 +515,19 @@ describe('username, password & security question auth routes', () => {
         username: 'cashierprof1',
         password: 'NewCashier9',
       })).status, 200)
+
+      // Storage error returns explicit 502 AVATAR_STORAGE_FAILED instead of opaque 500
+      dbClient.storage = {
+        from() {
+          return {
+            upload: async () => ({ error: { message: 'bucket full or denied' } }),
+          }
+        },
+      }
+      const errRes = await postJson(server, '/api/auth/profile/avatar', { imageDataUrl: pngDataUrl }, { headers: cashierAuth })
+      assert.equal(errRes.status, 502)
+      assert.equal(errRes.body.error, 'STORAGE_UPLOAD_FAILED')
+      assert.equal(errRes.body.message, 'bucket full or denied')
     } finally {
       server.close()
       await once(server, 'close')

@@ -126,9 +126,11 @@ export default function Reports() {
     void loadReports()
     const onSync = () => { void loadReports() }
     window.addEventListener('grosari:sync-completed', onSync)
+    window.addEventListener('grosari:remote-sync', onSync)
     window.addEventListener('grosari:store-profile-updated', onSync)
     return () => {
       window.removeEventListener('grosari:sync-completed', onSync)
+      window.removeEventListener('grosari:remote-sync', onSync)
       window.removeEventListener('grosari:store-profile-updated', onSync)
     }
   }, [loadReports])

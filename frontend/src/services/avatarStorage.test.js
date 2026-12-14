@@ -139,4 +139,74 @@ describe('avatarStorage MIME/size validation, replace, delete & offline cache', 
     expect(calls[1].url).toBe('https://api.example.test/api/auth/profile/avatar')
     expect(calls[1].method).toBe('DELETE')
   })
+
+  it('compresses large (>2 MB) phone camera photos via canvas before uploading to /api/auth/profile/avatar', async () => {
+    vi.stubEnv('VITE_LOCAL_ONLY', 'false')
+    vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.test')
+    setApiSessionToken('owner.jwt.token')
+
+    const largeBytes = new Uint8Array(3 * 1024 * 1024)
+    const bigCameraFile = new File([largeBytes], 'camera.jpg', { type: 'image/jpeg' })
+
+    const origCreateElement = document.createElement.bind(document)
+    const drawImageSpy = vi.fn()
+    vi.spyOn(document, 'createElement').mockImplementation((tag) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ({ drawImage: drawImageSpy }),
+          toDataURL: () => `data:image/jpeg;base64,${btoa('compressed-avatar-jpeg')}`,
+        }
+      }
+      return origCreateElement(tag)
+    })
+
+    const origImage = globalThis.Image
+    globalThis.Image = class FakeImage {
+      constructor() {
+        this.width = 4032
+        this.height = 3024
+        this.onload = null
+        this.onerror = null
+      }
+      set src(_val) {
+        setTimeout(() => this.onload?.(), 0)
+      }
+    }
+    const origCreateObjectUrl = URL.createObjectURL
+    const origRevokeObjectUrl = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:mock-camera')
+    URL.revokeObjectURL = vi.fn()
+
+    try {
+      const fetchMock = vi.fn(async (_url, init) => {
+        const body = JSON.parse(init.body)
+        expect(body.imageDataUrl.startsWith('data:image/jpeg;base64,')).toBe(true)
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            avatarPath: '10/avatars/1/avatar-compressed.jpg',
+            avatarUrl: 'https://cdn.example/avatar-compressed.jpg',
+          }),
+        }
+      })
+
+      const uploaded = await uploadUserAvatar({
+        user: { id: '1', storeId: '10', storeRole: 'owner', role: 'owner' },
+        file: bigCameraFile,
+        fetchImpl: fetchMock,
+      })
+
+      expect(drawImageSpy).toHaveBeenCalled()
+      expect(uploaded.avatarPath).toBe('10/avatars/1/avatar-compressed.jpg')
+      expect(uploaded.avatarUrl).toBe('https://cdn.example/avatar-compressed.jpg')
+    } finally {
+      globalThis.Image = origImage
+      URL.createObjectURL = origCreateObjectUrl
+      URL.revokeObjectURL = origRevokeObjectUrl
+    }
+  })
 })

@@ -529,15 +529,30 @@ export function buildStorageObjectPath(prefix, storeId, fileNameOrExt = 'png', u
   return `${storeId}/${prefix}-${cleanUid}.${cleanExt}`
 }
 
-export async function uploadToStorageBucket(client, { bucket, path, buffer, contentType }) {
-  if (!client?.storage) {
-    throw new Error('Supabase Storage client is unavailable.')
+export async function ensureStorageBucket(client, bucket, { publicBucket = true } = {}) {
+  if (!client?.storage || !bucket) return
+  if (typeof client.storage.getBucket === 'function' && typeof client.storage.createBucket === 'function') {
+    const existing = await client.storage.getBucket(bucket).catch(() => null)
+    const notFound = existing?.error && /not\s*found|404|does not exist/i.test(String(existing.error.message || existing.error.statusCode || ''))
+    if (notFound || (!existing?.data && existing?.error)) {
+      const created = await client.storage.createBucket(bucket, { public: publicBucket }).catch(() => null)
+      if (created?.error && !/already\s*exists|409/i.test(String(created.error.message || created.error.statusCode || ''))) {
+        throw Object.assign(new Error(created.error.message || `Could not create storage bucket ${bucket}.`), { code: 'STORAGE_BUCKET_FAILED' })
+      }
+    }
   }
+}
+
+export async function uploadToStorageBucket(client, { bucket, path, buffer, contentType, publicBucket = true }) {
+  if (!client?.storage) {
+    throw Object.assign(new Error('Supabase Storage client is unavailable.'), { code: 'STORAGE_UNAVAILABLE' })
+  }
+  await ensureStorageBucket(client, bucket, { publicBucket })
   const { error } = await client.storage
     .from(bucket)
     .upload(path, buffer, { contentType, upsert: true })
   if (error) {
-    throw new Error(error.message || `Could not upload object to ${bucket}.`)
+    throw Object.assign(new Error(error.message || `Could not upload object to ${bucket}.`), { code: 'STORAGE_UPLOAD_FAILED' })
   }
   return path
 }
@@ -549,9 +564,13 @@ export async function removeFromStorageBucket(client, { bucket, path }) {
 
 export async function createSignedStorageUrl(client, { bucket, path, expiresIn = 3600 }) {
   if (!client?.storage || !path) return null
-  const { data, error } = await client.storage.from(bucket).createSignedUrl(path, expiresIn)
-  if (error) return null
-  return data?.signedUrl || null
+  const { data, error } = await client.storage.from(bucket).createSignedUrl(path, expiresIn).catch(() => ({}))
+  if (!error && data?.signedUrl) return data.signedUrl
+  if (typeof client.storage.from(bucket).getPublicUrl === 'function') {
+    const pub = client.storage.from(bucket).getPublicUrl(path)
+    if (pub?.data?.publicUrl) return pub.data.publicUrl
+  }
+  return null
 }
 
 export function validateAndConvertMobile(value) {

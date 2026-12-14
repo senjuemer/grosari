@@ -130,9 +130,11 @@ export function POSProvider({ children }) {
       }
     }
     window.addEventListener('grosari:sync-completed', onSync)
+    window.addEventListener('grosari:remote-sync', onSync)
     window.addEventListener('grosari:sale-completed', onSale)
     return () => {
       window.removeEventListener('grosari:sync-completed', onSync)
+      window.removeEventListener('grosari:remote-sync', onSync)
       window.removeEventListener('grosari:sale-completed', onSale)
     }
   }, [user, scope, setProducts, revalidateCartWithProducts, scheduleCatalogNotifications])

@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react'
 import { supabase } from '../services/supabase'
+import { buildApiUrl } from '../services/apiBaseUrl'
 import { toBigIntId } from '../database/deviceIdentity'
 import { fromDbPhMobile } from '../utils/phMobile'
 import { formatFullName, normalizeNamePart } from '../utils/name'
@@ -31,9 +32,14 @@ const OFFLINE_SESSION_KEY = 'grosari:offline-session'
 function readOfflineSession() {
   try {
     const raw = sessionStorage.getItem(OFFLINE_SESSION_KEY)
+      || (typeof localStorage !== 'undefined' ? localStorage.getItem(OFFLINE_SESSION_KEY) : null)
     if (!raw) return null
     const parsed = JSON.parse(raw)
-    return parsed?.id && parsed?.storeId ? parsed : null
+    if (parsed?.id && parsed?.storeId) {
+      sessionStorage.setItem(OFFLINE_SESSION_KEY, raw)
+      return parsed
+    }
+    return null
   } catch {
     return null
   }
@@ -43,8 +49,15 @@ function writeOfflineSession(userProfile) {
   try {
     if (!userProfile) {
       sessionStorage.removeItem(OFFLINE_SESSION_KEY)
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(OFFLINE_SESSION_KEY)
+      }
     } else {
-      sessionStorage.setItem(OFFLINE_SESSION_KEY, JSON.stringify(userProfile))
+      const serialized = JSON.stringify(userProfile)
+      sessionStorage.setItem(OFFLINE_SESSION_KEY, serialized)
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(OFFLINE_SESSION_KEY, serialized)
+      }
     }
   } catch {
     /* ignore storage limits */
@@ -215,10 +228,72 @@ export function AuthProvider({ children }) {
       }
     })
 
+    const syncUserProfileFromServer = async () => {
+      const token = getApiSessionToken()
+      if (!token || !active) return
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+      if (supabase?.isLocalStub) return
+      try {
+        const response = await fetch(buildApiUrl('/api/auth/profile'), {
+          method: 'GET',
+          credentials: 'omit',
+          headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+        })
+        if (!response.ok || !active) return
+        const payload = await response.json().catch(() => ({}))
+        const serverUser = payload?.user
+        if (!serverUser || !active) return
+        const firstName = normalizeNamePart(serverUser.first_name)
+        const lastName = normalizeNamePart(serverUser.last_name)
+        const displayName = formatFullName({ firstName, lastName }) || serverUser.username
+        const nextUsername = serverUser.username ? String(serverUser.username).toLowerCase() : null
+        const nextAvatarPath = serverUser.profile_picture ?? payload.avatarPath ?? null
+        const nextSecurityQuestion = serverUser.security_question ?? null
+        setUser((current) => {
+          if (!current || String(current.id) !== String(serverUser.user_id ?? current.id)) return current
+          if (
+            current.firstName === firstName
+            && current.lastName === lastName
+            && current.displayName === displayName
+            && current.username === nextUsername
+            && (current.avatarPath ?? null) === nextAvatarPath
+            && (current.securityQuestion ?? null) === nextSecurityQuestion
+          ) {
+            return current
+          }
+          const updated = {
+            ...current,
+            firstName,
+            lastName,
+            displayName,
+            ...(nextUsername ? { username: nextUsername } : {}),
+            avatarPath: nextAvatarPath,
+            ...(nextSecurityQuestion !== null ? { securityQuestion: nextSecurityQuestion } : {}),
+          }
+          writeOfflineSession(updated)
+          return updated
+        })
+      } catch {
+        /* retain cached session */
+      }
+    }
+
+    const onRemoteProfileSync = () => {
+      void syncUserProfileFromServer()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('grosari:remote-sync', onRemoteProfileSync)
+      window.addEventListener('grosari:profile-updated', onRemoteProfileSync)
+    }
+
     return () => {
       active = false
       requestId.current += 1
       subscription.unsubscribe()
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('grosari:remote-sync', onRemoteProfileSync)
+        window.removeEventListener('grosari:profile-updated', onRemoteProfileSync)
+      }
     }
   }, [refreshSession])
 
@@ -322,9 +397,11 @@ export function AuthProvider({ children }) {
   }, [user, refreshSession])
 
   const getAccessToken = useCallback(async () => {
+    const apiToken = getApiSessionToken()
+    if (apiToken) return apiToken
     const { data, error } = await supabase.auth.getSession()
     if (!error && data.session?.access_token) return data.session.access_token
-    return getApiSessionToken()
+    return null
   }, [])
 
   const value = useMemo(

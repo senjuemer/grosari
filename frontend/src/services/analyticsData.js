@@ -235,6 +235,7 @@ export function invalidateAnalyticsCache(storeId = null) {
 if (typeof window !== 'undefined') {
   const clearAllAnalyticsCache = () => invalidateAnalyticsCache()
   window.addEventListener('grosari:sync-completed', clearAllAnalyticsCache)
+  window.addEventListener('grosari:remote-sync', clearAllAnalyticsCache)
   window.addEventListener('grosari:store-profile-updated', clearAllAnalyticsCache)
 }
 

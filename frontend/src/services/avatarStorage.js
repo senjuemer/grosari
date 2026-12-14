@@ -8,7 +8,8 @@ import { formatFullName } from '../utils/name'
 
 export const AVATAR_BUCKET = 'store-avatars'
 export const AVATAR_ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp'])
-export const AVATAR_MAX_BYTES = 2 * 1024 * 1024 // 2 MB
+export const AVATAR_MAX_BYTES = 2 * 1024 * 1024 // 2 MB uploaded limit
+export const AVATAR_RAW_MAX_BYTES = 15 * 1024 * 1024 // 15 MB pre-compression camera limit
 
 export function avatarCacheKey(storeId, userId) {
   return `avatar:${storeId}:${userId}`
@@ -54,6 +55,50 @@ export function fileToDataUrl(blob) {
     reader.onerror = () => reject(new Error('Could not read the selected image file.'))
     reader.readAsDataURL(blob)
   })
+}
+
+export async function compressAvatarToDataUrl(file, { maxDimension = 512, quality = 0.82 } = {}) {
+  const fallback = () => fileToDataUrl(file)
+  if (!file || typeof document === 'undefined') return fallback()
+  const canvas = document.createElement('canvas')
+  const ctx = typeof canvas?.getContext === 'function' ? canvas.getContext('2d') : null
+  if (!ctx) return fallback()
+
+  let source = null
+  let objectUrl = null
+  try {
+    if (typeof createImageBitmap === 'function') {
+      source = await createImageBitmap(file).catch(() => null)
+    }
+    if (!source && typeof Image !== 'undefined' && typeof URL?.createObjectURL === 'function') {
+      objectUrl = URL.createObjectURL(file)
+      source = await new Promise((resolve) => {
+        const img = new Image()
+        img.onload = () => resolve(img)
+        img.onerror = () => resolve(null)
+        img.src = objectUrl
+      })
+    }
+    if (!source || !source.width || !source.height) {
+      return fallback()
+    }
+    const scale = Math.min(1, maxDimension / Math.max(source.width, source.height))
+    canvas.width = Math.max(1, Math.round(source.width * scale))
+    canvas.height = Math.max(1, Math.round(source.height * scale))
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+    let q = quality
+    let encoded = canvas.toDataURL('image/jpeg', q)
+    while (encoded.length * 0.75 > 120 * 1024 && q > 0.45) {
+      q -= 0.1
+      encoded = canvas.toDataURL('image/jpeg', q)
+    }
+    return encoded.startsWith('data:image/') ? encoded : fallback()
+  } catch {
+    return fallback()
+  } finally {
+    if (typeof source?.close === 'function') source.close()
+    if (objectUrl && typeof URL?.revokeObjectURL === 'function') URL.revokeObjectURL(objectUrl)
+  }
 }
 
 function extFromMime(mime) {
@@ -161,10 +206,24 @@ export async function uploadUserAvatar({
   fetchImpl = globalThis.fetch,
 } = {}) {
   if (!user?.storeId || !user?.id) throw new Error('Active store session is required.')
+  if (!file) throw new Error('Choose a photo to upload.')
   const subjectId = targetUserId || user.id
-  const mime = validateAvatarFile(file)
-  const objectPath = buildAvatarObjectPath(user.storeId, subjectId, mime)
-  const dataUrl = await fileToDataUrl(file).catch(() => null)
+  const rawMime = String(file.type || '').toLowerCase()
+  const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime
+  if (!AVATAR_ALLOWED_MIMES.has(mime)) {
+    throw new Error('Only PNG, JPEG, or WebP images are allowed.')
+  }
+  if (Number(file.size || 0) <= 0 || Number(file.size || 0) > AVATAR_RAW_MAX_BYTES) {
+    throw new Error('Profile picture source file must be 15 MB or smaller.')
+  }
+
+  const dataUrl = await compressAvatarToDataUrl(file).catch(() => null)
+  const compressedBytes = dataUrl ? Math.ceil((dataUrl.split(',')[1]?.length || 0) * 0.75) : Number(file.size || 0)
+  if (compressedBytes > AVATAR_MAX_BYTES && Number(file.size || 0) > AVATAR_MAX_BYTES) {
+    throw new Error('Profile picture must be 2 MB or smaller.')
+  }
+  const effectiveMime = dataUrl?.startsWith('data:image/jpeg') ? 'image/jpeg' : mime
+  const objectPath = buildAvatarObjectPath(user.storeId, subjectId, effectiveMime)
 
   let uploadedPath = objectPath
   let returnedAvatarUrl = dataUrl
@@ -175,6 +234,7 @@ export async function uploadUserAvatar({
   if (useExpress) {
     if (!dataUrl) throw new Error('Could not read the selected image file.')
     const token = getApiSessionToken()
+    if (!token) throw new Error('Your session has expired. Please sign out and sign in again.')
     const isSelf = String(subjectId) === String(user.id)
     const endpoint = isSelf
       ? '/api/auth/profile/avatar'
@@ -199,6 +259,7 @@ export async function uploadUserAvatar({
     uploadedPath = payload?.avatarPath || payload?.data?.profile_picture || payload?.user?.profile_picture || objectPath
     if (payload?.avatarUrl) returnedAvatarUrl = payload.avatarUrl
   } else if (!localOnly && isOnline && client?.storage) {
+    validateAvatarFile(file)
     const { error: uploadError } = await client.storage
       .from(AVATAR_BUCKET)
       .upload(objectPath, file, { contentType: mime, upsert: true })
@@ -252,7 +313,7 @@ export async function uploadUserAvatar({
 
   return {
     avatarPath: uploadedPath,
-    avatarUrl: dataUrl || returnedAvatarUrl,
+    avatarUrl: returnedAvatarUrl || dataUrl,
   }
 }
 
@@ -456,11 +517,13 @@ export function useUserProfile(user, client = supabase) {
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('grosari:profile-updated', onUpdated)
+      window.addEventListener('grosari:remote-sync', onUpdated)
     }
     return () => {
       active = false
       if (typeof window !== 'undefined') {
         window.removeEventListener('grosari:profile-updated', onUpdated)
+        window.removeEventListener('grosari:remote-sync', onUpdated)
       }
     }
   }, [refresh])

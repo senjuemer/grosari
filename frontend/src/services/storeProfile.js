@@ -801,10 +801,12 @@ export function useStoreProfile(user) {
 
     window.addEventListener('grosari:store-profile-updated', onUpdated)
     window.addEventListener('grosari:sync-completed', onSync)
+    window.addEventListener('grosari:remote-sync', onSync)
     return () => {
       active = false
       window.removeEventListener('grosari:store-profile-updated', onUpdated)
       window.removeEventListener('grosari:sync-completed', onSync)
+      window.removeEventListener('grosari:remote-sync', onSync)
     }
   }, [userId, storeId, storeName])
 

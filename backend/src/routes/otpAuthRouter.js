@@ -414,11 +414,15 @@ export function createOtpAuthRouter(
 
       clearAllLockoutsForUser(username)
       const token = await signSessionToken({ user: userRow, runtimeConfig, signingSecret })
+      const avatarUrl = userRow.profile_picture
+        ? await createSignedStorageUrl(dbClient, { bucket: AVATAR_BUCKET, path: userRow.profile_picture }).catch(() => null)
+        : null
       return res.json({
         verified: true,
         username,
         token,
         session: token ? { access_token: token } : null,
+        avatarUrl,
         user: sanitizeUserRow(userRow),
         store: storeRow,
       })
@@ -935,11 +939,21 @@ export function createOtpAuthRouter(
   }
 
   function parseAvatarDataUrl(dataUrl) {
-    const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(String(dataUrl || '').trim())
-    if (!match) return null
-    const buffer = Buffer.from(match[2], 'base64')
-    if (buffer.length <= 0 || buffer.length > 5 * 1024 * 1024) return null
-    const contentType = match[1].toLowerCase()
+    const raw = String(dataUrl || '').trim()
+    if (!raw) return null
+    const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(raw)
+    let contentType = 'image/jpeg'
+    let base64Body = ''
+    if (match) {
+      contentType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase()
+      base64Body = match[2].replace(/\s+/g, '')
+    } else if (/^[A-Za-z0-9+/=\r\n]{32,}$/.test(raw) && !raw.startsWith('http')) {
+      base64Body = raw.replace(/\s+/g, '')
+    } else {
+      return null
+    }
+    const buffer = Buffer.from(base64Body, 'base64')
+    if (!buffer || buffer.length <= 0 || buffer.length > 5 * 1024 * 1024) return null
     const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg'
     return { contentType, ext, buffer }
   }
@@ -1048,7 +1062,7 @@ export function createOtpAuthRouter(
   })
 
   // Authenticated self-service avatar upload via backend service_role (bypasses browser Storage RLS)
-  router.post('/auth/profile/avatar', limiter, async (req, res, next) => {
+  router.post('/auth/profile/avatar', limiter, async (req, res) => {
     try {
       const subject = await authenticateBearerSubject(req)
       if (!subject) return undefined
@@ -1062,23 +1076,36 @@ export function createOtpAuthRouter(
         .maybeSingle()
 
       if (userErr || !userRow) {
-        return res.status(userErr ? 500 : 404).json({ error: 'ACCOUNT_NOT_FOUND', message: 'Account not found.' })
+        return res.status(userErr ? 500 : 404).json({
+          error: 'ACCOUNT_NOT_FOUND',
+          message: userErr?.message || 'Account not found.',
+        })
       }
 
-      let nextPath = profilePicture ?? null
+      let nextPath = typeof profilePicture === 'string' && !profilePicture.startsWith('http')
+        ? profilePicture.trim().slice(0, 200)
+        : null
+
       if (imageDataUrl) {
         const parsed = parseAvatarDataUrl(imageDataUrl)
         if (!parsed) {
-          return res.status(400).json({ error: 'INVALID_AVATAR', message: 'Upload a PNG, JPEG, or WebP image (max 5 MB).' })
+          return res.status(400).json({ error: 'INVALID_AVATAR', message: 'Upload a valid PNG, JPEG, or WebP image (max 5 MB).' })
         }
         const storageScope = userRow.store_id != null ? String(userRow.store_id) : 'users'
-        nextPath = buildStorageObjectPath(`avatars/${userRow.user_id}/avatar`, storageScope, parsed.ext)
-        await uploadToStorageBucket(dbClient, {
-          bucket: AVATAR_BUCKET,
-          path: nextPath,
-          buffer: parsed.buffer,
-          contentType: parsed.contentType,
-        })
+        nextPath = buildStorageObjectPath(`avatars/${userRow.user_id}/avatar`, storageScope, parsed.ext, clock()).slice(0, 200)
+        try {
+          await uploadToStorageBucket(dbClient, {
+            bucket: AVATAR_BUCKET,
+            path: nextPath,
+            buffer: parsed.buffer,
+            contentType: parsed.contentType,
+          })
+        } catch (storageErr) {
+          return res.status(502).json({
+            error: storageErr?.code || 'AVATAR_STORAGE_FAILED',
+            message: storageErr?.message || 'Could not store profile picture in cloud storage.',
+          })
+        }
       }
 
       const nowIso = new Date(clock()).toISOString()
@@ -1112,7 +1139,10 @@ export function createOtpAuthRouter(
         user: sanitizeUserRow(updated),
       })
     } catch (error) {
-      return next(error)
+      return res.status(500).json({
+        error: error?.code || 'AVATAR_UPLOAD_ERROR',
+        message: error?.message || 'Could not upload profile picture.',
+      })
     }
   })
 

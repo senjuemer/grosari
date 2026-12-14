@@ -5,14 +5,17 @@ import express from 'express'
 import { fromDbPhMobile, toDbPhMobile } from '../src/utils/phMobile.js'
 import { isValidServiceRoleKey, normalizeSupabaseSecretKey } from '../src/supabaseClient.js'
 import {
+  ensureStorageBucket,
   executePosCheckout,
   hashPasswordScrypt,
   resolveManilaDateBounds,
   sanitizeProductRow,
   sanitizeSaleRow,
   sanitizeUserRow,
+  uploadToStorageBucket,
   verifyPasswordScrypt,
 } from '../src/supabase10TableService.js'
+import { createApp } from '../src/app.js'
 import { createCatalogWrites } from '../src/routes/catalogWrites.js'
 import { createStoreReads } from '../src/routes/storeReads.js'
 import { createOtpAuthRouter } from '../src/routes/otpAuthRouter.js'
@@ -487,5 +490,118 @@ test('syncRouter manages MySQL mirror sync clients without Supabase RPC and cata
     assert.equal(delBody.revoked, true)
   } finally {
     await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('ensureStorageBucket creates missing public bucket before upload and createApp derives deterministic session secret across restarts', async () => {
+  const bucketCalls = []
+  const fakeClient = {
+    storage: {
+      async getBucket(name) {
+        bucketCalls.push(['getBucket', name])
+        return { data: null, error: { statusCode: 404, message: 'Bucket not found' } }
+      },
+      async createBucket(name, opts) {
+        bucketCalls.push(['createBucket', name, opts])
+        return { data: { name }, error: null }
+      },
+      from(name) {
+        return {
+          async upload(path, _buf, _opts) {
+            bucketCalls.push(['upload', name, path])
+            return { error: null }
+          },
+        }
+      },
+    },
+  }
+
+  await ensureStorageBucket(fakeClient, 'product-images')
+  const saved = await uploadToStorageBucket(fakeClient, {
+    bucket: 'product-images',
+    path: '10/501/product.jpg',
+    buffer: Buffer.from('jpg'),
+    contentType: 'image/jpeg',
+  })
+  assert.equal(saved, '10/501/product.jpg')
+  assert.deepEqual(bucketCalls[0], ['getBucket', 'product-images'])
+  assert.deepEqual(bucketCalls[1], ['createBucket', 'product-images', { public: true }])
+
+  // Two independent app instances with same service role key share Express JWT session secret cleanly
+  const pwHash = hashPasswordScrypt('OwnerPass1')
+  const fakeDb = {
+    from(table) {
+      const builder = {
+        select() { return builder },
+        eq() { return builder },
+        update() { return builder },
+        maybeSingle() {
+          if (table === 'users') {
+            return Promise.resolve({
+              data: {
+                user_id: 7,
+                store_id: 10,
+                username: 'owner7',
+                mobile_number: null,
+                first_name: 'Owner',
+                last_name: 'Seven',
+                profile_picture: null,
+                role: 'owner',
+                status: 'active',
+                password_hash: pwHash,
+                security_question: 'Pet?',
+              },
+              error: null,
+            })
+          }
+          if (table === 'store') {
+            return Promise.resolve({ data: { store_id: 10, store_name: 'Store Seven', contact_number: null }, error: null })
+          }
+          return Promise.resolve({ data: null, error: null })
+        },
+        single() { return this.maybeSingle() },
+      }
+      return builder
+    },
+  }
+
+  const sharedRuntime = {
+    nodeEnv: 'test',
+    backendMode: 'supabase',
+    supabaseUrl: 'https://example.supabase.co',
+    supabasePublishableKey: 'sb_publishable_12345678901234567890',
+    supabaseServiceRoleKey: 'sb_secret_shared_deterministic_service_key_1234',
+    clientOrigins: [],
+    supabaseAuthClient: fakeDb,
+    otp: { tokenSecret: '' },
+    rateLimit: { windowMs: 60_000, max: 100 },
+  }
+  const app1 = createApp(sharedRuntime)
+  const app2 = createApp(sharedRuntime)
+  const s1 = app1.listen(0, '127.0.0.1')
+  const s2 = app2.listen(0, '127.0.0.1')
+  await Promise.all([once(s1, 'listening'), once(s2, 'listening')])
+  try {
+    const loginRes = await fetch(`http://127.0.0.1:${s1.address().port}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner7', password: 'OwnerPass1' }),
+    })
+    assert.equal(loginRes.status, 200)
+    const { token } = await loginRes.json()
+    assert.ok(token)
+
+    // Verify token created on s1 is accepted on freshly constructed s2 (simulating Render wakeup)
+    const profileRes = await fetch(`http://127.0.0.1:${s2.address().port}/api/auth/profile`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    assert.equal(profileRes.status, 200)
+    const profileJson = await profileRes.json()
+    assert.equal(profileJson.user.username, 'owner7')
+  } finally {
+    await Promise.all([
+      new Promise((resolve) => s1.close(resolve)),
+      new Promise((resolve) => s2.close(resolve)),
+    ])
   }
 })

@@ -42,7 +42,8 @@ export default function Sales() {
     }
     load()
     window.addEventListener('grosari:sync-completed', load)
-    return () => { active = false; window.removeEventListener('grosari:sync-completed', load) }
+    window.addEventListener('grosari:remote-sync', load)
+    return () => { active = false; window.removeEventListener('grosari:sync-completed', load); window.removeEventListener('grosari:remote-sync', load) }
   }, [user])
 
   const filtered = useMemo(() => {

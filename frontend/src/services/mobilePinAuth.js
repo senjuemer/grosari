@@ -26,8 +26,14 @@ let memoryFallbackApiToken = ''
 
 export function getApiSessionToken() {
   try {
-    const token = globalThis.sessionStorage?.getItem(API_SESSION_TOKEN_KEY)
-    return token && token.trim() ? token.trim() : (memoryFallbackApiToken || null)
+    const sessionTok = globalThis.sessionStorage?.getItem(API_SESSION_TOKEN_KEY)
+    if (sessionTok && sessionTok.trim()) return sessionTok.trim()
+    const localTok = globalThis.localStorage?.getItem(API_SESSION_TOKEN_KEY)
+    if (localTok && localTok.trim()) {
+      globalThis.sessionStorage?.setItem(API_SESSION_TOKEN_KEY, localTok.trim())
+      return localTok.trim()
+    }
+    return memoryFallbackApiToken || null
   } catch {
     return memoryFallbackApiToken || null
   }
@@ -39,8 +45,10 @@ export function setApiSessionToken(token) {
   try {
     if (!clean) {
       globalThis.sessionStorage?.removeItem(API_SESSION_TOKEN_KEY)
+      globalThis.localStorage?.removeItem(API_SESSION_TOKEN_KEY)
     } else {
       globalThis.sessionStorage?.setItem(API_SESSION_TOKEN_KEY, clean)
+      globalThis.localStorage?.setItem(API_SESSION_TOKEN_KEY, clean)
     }
   } catch {
     /* ignore storage limits */

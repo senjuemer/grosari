@@ -77,7 +77,11 @@ function StoreLedgerView({ type }) {
     void load()
     const onSync = () => { void load() }
     window.addEventListener('grosari:sync-completed', onSync)
-    return () => { window.removeEventListener('grosari:sync-completed', onSync) }
+    window.addEventListener('grosari:remote-sync', onSync)
+    return () => {
+      window.removeEventListener('grosari:sync-completed', onSync)
+      window.removeEventListener('grosari:remote-sync', onSync)
+    }
   }, [load])
 
   const filtered = useMemo(() => {

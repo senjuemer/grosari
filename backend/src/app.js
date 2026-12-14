@@ -17,7 +17,7 @@ import { createMysqlAuthStack } from './supabaseAuthStack.js'
 import { isValidPublishableKey, isValidServiceRoleKey } from './supabaseClient.js'
 import { createTtlCache } from './utils/ttlCache.js'
 import { createResourceWriteQueue } from './utils/storeWriteQueue.js'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { isIPv4 } from 'node:net'
 
 function isLocalPhoneOrigin(origin) {
@@ -62,8 +62,16 @@ export function createApp(runtimeConfig = config) {
   let hosted, checkHosted
   const hasHostedSupabaseCredentials = isValidPublishableKey(runtimeConfig.supabasePublishableKey)
     || isValidServiceRoleKey(runtimeConfig.supabaseServiceRoleKey)
-  const effectiveSessionSecret = runtimeConfig.otp?.tokenSecret || runtimeConfig.jwtSecret || randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '')
-  const effectiveConfig = (runtimeConfig.otp?.tokenSecret || runtimeConfig.jwtSecret)
+  const configuredSessionSecret = runtimeConfig.otp?.tokenSecret || runtimeConfig.jwtSecret || ''
+  const deterministicServiceSecret = runtimeConfig.supabaseServiceRoleKey || runtimeConfig.supabase?.serviceRoleKey
+    ? createHmac('sha256', runtimeConfig.supabaseServiceRoleKey || runtimeConfig.supabase?.serviceRoleKey)
+      .update('grosari-express-session-secret-v1')
+      .digest('hex')
+    : ''
+  const effectiveSessionSecret = configuredSessionSecret
+    || deterministicServiceSecret
+    || (randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', ''))
+  const effectiveConfig = configuredSessionSecret
     ? runtimeConfig
     : {
       ...runtimeConfig,
@@ -259,7 +267,11 @@ export function createApp(runtimeConfig = config) {
     }))
     app.use('/api', createScannerRouter({ ...hosted, readCache }))
   }
-  app.use('/api', createOtpAuthRouter(effectiveConfig, { mysqlPool, dualDbSync }))
+  app.use('/api', createOtpAuthRouter(effectiveConfig, {
+    mysqlPool,
+    dualDbSync,
+    supabaseClient: runtimeConfig.supabaseAuthClient || null,
+  }))
   app.use('/api/auth', (_request, response) => response.status(503).json({
     message: 'Legacy email/password authentication routes are unavailable and disabled. Use a username and password.',
   }))

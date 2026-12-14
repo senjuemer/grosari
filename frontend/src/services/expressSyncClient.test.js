@@ -158,4 +158,21 @@ describe('expressSyncClient', () => {
       'POST https://grosari-backend.onrender.com/api/stores/10/sync/clients',
     ])
   })
+
+  it('persists Express API token across sessionStorage clears and never falls back to anon RLS when token is missing', async () => {
+    vi.stubEnv('VITE_LOCAL_ONLY', 'false')
+    setApiSessionToken('persisted.express.jwt')
+    sessionStorage.clear()
+
+    // Token still survives mobile PWA suspension via localStorage
+    const { getApiSessionToken } = await import('./mobilePinAuth')
+    expect(getApiSessionToken()).toBe('persisted.express.jwt')
+
+    // Clearing token completely rejects cleanly before hitting anon Supabase RLS
+    clearApiSessionToken()
+    const owner = { id: '1', storeId: '10', storeRole: 'owner' }
+    await expect(
+      createSupabaseProduct({ user: owner, product: { name: 'Milk', selling_price: 20 } }),
+    ).rejects.toThrow('Your session has expired. Please sign out and sign in again.')
+  })
 })

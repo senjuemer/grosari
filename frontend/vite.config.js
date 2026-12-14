@@ -53,7 +53,7 @@ export default defineConfig(({ mode }) => {
   plugins: [
     react(),
     VitePWA({
-      registerType: 'prompt',
+      registerType: 'autoUpdate',
       includeAssets: ['grosari-logo.png', 'icons/grosari-icon-192-v2.png', 'icons/grosari-icon-512-v2.png'],
       manifest: {
         name: 'Grosari POS – Sari-Sari Store & Grocery POS System',
@@ -69,6 +69,8 @@ export default defineConfig(({ mode }) => {
         ]
       },
       workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
         cleanupOutdatedCaches: true,
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api/],

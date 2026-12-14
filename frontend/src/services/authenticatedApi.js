@@ -1,6 +1,16 @@
 import { apiUrl, normalizeApiOrigin } from './api.js'
 import { resolveApiBaseUrl } from './apiBaseUrl.js'
 
+function readStoredApiToken() {
+  try {
+    const token = globalThis.sessionStorage?.getItem('grosari:api-token')
+      || globalThis.localStorage?.getItem('grosari:api-token')
+    return typeof token === 'string' && token.trim() ? token.trim() : null
+  } catch {
+    return null
+  }
+}
+
 export class SupabaseSessionExpiredError extends Error {
   constructor() {
     super('Your Supabase session is missing or expired. Sign in again.')
@@ -40,7 +50,10 @@ export function createAuthenticatedApiClient({ getAccessToken, apiOrigin = resol
         : { ...(options.headers || {}) }
       if (hasAuthorizationHeader(headers)) throw new TypeError('Authorization is managed by the Supabase session provider.')
 
-      const accessToken = await getAccessToken()
+      const providerToken = await getAccessToken()
+      const accessToken = (typeof providerToken === 'string' && providerToken.trim())
+        ? providerToken.trim()
+        : readStoredApiToken()
       if (typeof accessToken !== 'string' || !accessToken.trim()) throw new SupabaseSessionExpiredError()
 
       let response

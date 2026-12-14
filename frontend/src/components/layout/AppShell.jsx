@@ -69,6 +69,7 @@ export default function AppShell() {
     setSyncState(outcome?.state === 'synced' ? 'synced' : outcome?.state === 'failed' ? 'failed' : outcome?.state === 'offline' ? (count > 0 ? 'offline-pending' : 'offline') : 'idle')
     if (outcome?.state === 'synced') {
       window.dispatchEvent(new CustomEvent('grosari:sync-completed'))
+      window.dispatchEvent(new CustomEvent('grosari:remote-sync', { detail: { storeId: user.storeId, source: 'sync' } }))
     }
     return outcome
   }, [user, updatePending])
@@ -104,7 +105,12 @@ export default function AppShell() {
       if (isOnline) {
         backoffFailuresRef.current = 0
         void runCloudSync().then(() => { if (active) scheduleNextSync() })
-        if (user?.storeId) void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
+        if (user?.storeId) {
+          void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
+          void fetchAndCacheActorProfile({ user }).then(() => {
+            window.dispatchEvent(new CustomEvent('grosari:profile-updated'))
+          }).catch(() => {})
+        }
       } else {
         void updatePending()
       }
@@ -112,7 +118,12 @@ export default function AppShell() {
     const onForeground = () => {
       if (navigator.onLine && isHostedSyncEnabled()) {
         backoffFailuresRef.current = 0
-        if (user?.storeId) void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
+        if (user?.storeId) {
+          void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
+          void fetchAndCacheActorProfile({ user }).then(() => {
+            window.dispatchEvent(new CustomEvent('grosari:profile-updated'))
+          }).catch(() => {})
+        }
         void runCloudSync().then(() => { if (active) scheduleNextSync() })
       }
     }
@@ -135,23 +146,56 @@ export default function AppShell() {
     window.addEventListener('grosari:sale-completed', onLocalMutation)
 
     let channel = null
+    let realtimeDebounce = null
+    const triggerRemoteRefresh = (tableName) => {
+      if (tableName === 'users') {
+        void fetchAndCacheActorProfile({ user }).then(() => {
+          window.dispatchEvent(new CustomEvent('grosari:profile-updated'))
+        }).catch(() => {})
+      }
+      if (realtimeDebounce) clearTimeout(realtimeDebounce)
+      realtimeDebounce = setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('grosari:remote-sync', { detail: { storeId: user.storeId, table: tableName } }))
+        void runCloudSync().catch(() => {})
+      }, 300)
+    }
     if (user?.storeId && isHostedSyncEnabled() && typeof supabase?.channel === 'function') {
       void fetchAndCacheActorProfile({ user }).catch(() => {})
       try {
-        channel = supabase
-          .channel(`store-profile:${user.storeId}`)
+        let nextChannel = supabase
+          .channel(`store-sync:${user.storeId}`)
           .on(
             'postgres_changes',
-            { event: 'UPDATE', schema: 'public', table: 'store', filter: `store_id=eq.${user.storeId}` },
+            { event: '*', schema: 'public', table: 'store', filter: `store_id=eq.${user.storeId}` },
             (payload) => {
               if (String(payload?.new?.store_id ?? '') === String(user.storeId)) {
                 void applyRealtimeStoreProfileUpdate(user, payload.new).catch(() => {})
               } else {
                 void fetchAndCacheCloudStoreProfile({ user }).catch(() => {})
               }
+              triggerRemoteRefresh('store')
             },
           )
-          .subscribe()
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'users', filter: `store_id=eq.${user.storeId}` },
+            () => triggerRemoteRefresh('users'),
+          )
+        for (const table of ['products', 'pos', 'inventory']) {
+          nextChannel = nextChannel.on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table, filter: `store_id=eq.${user.storeId}` },
+            () => triggerRemoteRefresh(table),
+          )
+        }
+        for (const table of ['sales', 'utang', 'gcash', 'eload']) {
+          nextChannel = nextChannel.on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table },
+            () => triggerRemoteRefresh(table),
+          )
+        }
+        channel = nextChannel.subscribe()
       } catch {
         channel = null
       }
@@ -162,6 +206,7 @@ export default function AppShell() {
       clearInterval(queue)
       if (periodicTimerRef.current) clearTimeout(periodicTimerRef.current)
       if (mutationTimerRef.current) clearTimeout(mutationTimerRef.current)
+      if (realtimeDebounce) clearTimeout(realtimeDebounce)
       window.removeEventListener('online', connected)
       window.removeEventListener('offline', connected)
       window.removeEventListener('focus', onForeground)

@@ -30,11 +30,11 @@ import {
 } from '../mysql10TableService.js'
 
 function parseImageDataUrl(dataUrl) {
-  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(String(dataUrl || '').trim())
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(String(dataUrl || '').trim())
   if (!match) return null
-  const contentType = match[1].toLowerCase()
+  const contentType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase()
   const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg'
-  return { contentType, ext, buffer: Buffer.from(match[2], 'base64') }
+  return { contentType, ext, buffer: Buffer.from(match[2].replace(/\s+/g, ''), 'base64') }
 }
 
 function mapWriteError(error) {
@@ -724,7 +724,10 @@ export function createCatalogWrites({
           imagePath: objectPath,
         })
       } catch (error) {
-        return next(error)
+        return res.status(error?.code === 'STORAGE_UPLOAD_FAILED' || error?.code === 'STORAGE_BUCKET_FAILED' ? 502 : 500).json({
+          error: error?.code || 'PRODUCT_IMAGE_UPLOAD_FAILED',
+          message: error?.message || 'Could not upload product image.',
+        })
       } finally {
         clearSupabaseRequestContext(req)
       }
@@ -785,7 +788,10 @@ export function createCatalogWrites({
           avatarUrl,
         })
       } catch (error) {
-        return next(error)
+        return res.status(error?.code === 'STORAGE_UPLOAD_FAILED' || error?.code === 'STORAGE_BUCKET_FAILED' ? 502 : 500).json({
+          error: error?.code || 'AVATAR_UPLOAD_FAILED',
+          message: error?.message || 'Could not update profile picture.',
+        })
       } finally {
         clearSupabaseRequestContext(req)
       }
@@ -835,7 +841,10 @@ export function createCatalogWrites({
           avatarUrl,
         })
       } catch (error) {
-        return next(error)
+        return res.status(error?.code === 'STORAGE_UPLOAD_FAILED' || error?.code === 'STORAGE_BUCKET_FAILED' ? 502 : 500).json({
+          error: error?.code || 'AVATAR_UPLOAD_FAILED',
+          message: error?.message || 'Could not update profile picture.',
+        })
       } finally {
         clearSupabaseRequestContext(req)
       }
