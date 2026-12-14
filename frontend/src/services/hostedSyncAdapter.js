@@ -8,15 +8,45 @@ import { normalizeProductUnit } from '../utils/units'
 
 const failure = code => Object.assign(new Error(code), { code })
 function rpcFailure(error) {
+  const codeStr = String(error?.code || '')
   const message = String(error?.message || '')
-  for (const code of ['STOCK_VERSION_CONFLICT', 'STOCK_CONFLICT', 'PRICE_CONFLICT', 'EXPIRY_OR_LOT_CONFLICT', 'UNIT_MAPPING_CONFLICT', 'DUPLICATE_GCASH_REFERENCE']) if (message.includes(code)) return failure(code)
+  for (const code of ['STOCK_VERSION_CONFLICT', 'STOCK_CONFLICT', 'PRICE_CONFLICT', 'EXPIRY_OR_LOT_CONFLICT', 'UNIT_MAPPING_CONFLICT', 'DUPLICATE_GCASH_REFERENCE']) if (message.includes(code) || codeStr === code) return failure(code)
   if (/payload.*changed|different content|reused/i.test(message)) return failure('OPERATION_PAYLOAD_CONFLICT')
   if (/device/i.test(message)) return failure('DEVICE_REVOKED')
-  if (error?.code === '42501') return failure('STORE_ACCESS_DENIED')
-  if ([401, 403].includes(error?.status) || /^PGRST30/.test(error?.code || '')) return failure('AUTH_REQUIRED')
-  if (error?.code === '23505' && /gcash|reference/i.test(message)) return failure('DUPLICATE_GCASH_REFERENCE')
-  if (error?.code === '22023' || error?.code === '23505') return failure('INVALID_PAYLOAD')
+  if (codeStr === '42501' || codeStr === 'STORE_ACCESS_DENIED') return failure('STORE_ACCESS_DENIED')
+  if (['AUTH_REQUIRED', 'SESSION_EXPIRED'].includes(codeStr) || [401, 403].includes(error?.status) || /^PGRST30/.test(codeStr)) return failure('AUTH_REQUIRED')
+  if (['PRODUCT_NOT_MATCHED', 'PRODUCT_UNAVAILABLE'].includes(codeStr)) return failure('PRODUCT_NOT_MATCHED')
+  if (['SERVER_WAKING', 'NETWORK_ERROR'].includes(codeStr) || [502, 503, 504].includes(error?.status)) return failure('SERVER_WAKING')
+  if (codeStr === '23505' && /gcash|reference/i.test(message)) return failure('DUPLICATE_GCASH_REFERENCE')
+  if (codeStr === '22023' || codeStr === '23505') return failure('INVALID_PAYLOAD')
   return failure('UNKNOWN_OUTCOME')
+}
+
+function findMatchingStoreProduct(products, line) {
+  if (!Array.isArray(products) || !products.length || !line) return null
+  const byId = products.find(candidate =>
+    String(candidate.id) === String(line.productId)
+    || (candidate.catalogProductId != null && String(candidate.catalogProductId) === String(line.productId))
+    || (candidate.serverVariantId != null && String(candidate.serverVariantId) === String(line.productId)),
+  )
+  if (byId) return byId
+
+  const cleanBarcode = typeof line.barcode === 'string' ? line.barcode.trim() : ''
+  if (cleanBarcode) {
+    const barcodeMatches = products.filter(c => String(c.barcode || '').trim() === cleanBarcode)
+    if (barcodeMatches.length === 1) return barcodeMatches[0]
+  }
+  const cleanSku = typeof line.sku === 'string' ? line.sku.trim().toLowerCase() : ''
+  if (cleanSku) {
+    const skuMatches = products.filter(c => String(c.sku || '').trim().toLowerCase() === cleanSku)
+    if (skuMatches.length === 1) return skuMatches[0]
+  }
+  const cleanName = typeof line.name === 'string' ? line.name.trim().toLowerCase() : ''
+  if (cleanName) {
+    const nameMatches = products.filter(c => String(c.name || '').trim().toLowerCase() === cleanName)
+    if (nameMatches.length === 1) return nameMatches[0]
+  }
+  return null
 }
 
 async function prepare(event, user) {
@@ -33,7 +63,7 @@ async function prepare(event, user) {
         const items = event.payload.items.map((line, index) => {
           const mappings = prior.lineMap?.filter(mapping => mapping.productId === line.productId && mapping.unitId === line.unitId) || []
           const mapping = mappings[0]
-          if (mappings.length !== 1 || !isEntityId(mapping.serverUnitId) || !isEntityId(mapping.serverVariantId) || mapping.factor !== line.conversionFactor) throw failure('OPERATION_PAYLOAD_CONFLICT')
+          if (mappings.length !== 1 || !isEntityId(mapping.serverUnitId) || !isEntityId(mapping.serverVariantId) || mapping.factor !== (line.conversionFactor ?? mapping.factor)) throw failure('OPERATION_PAYLOAD_CONFLICT')
           const priorItem = prior.payload?.items?.[index]
           return {
             unit_id: mapping.serverUnitId,
@@ -53,7 +83,15 @@ async function prepare(event, user) {
               ...(event.payload.gcashReceiptAt ? { receipt_at: event.payload.gcashReceiptAt } : {}),
             }
           : {}
-        const expected = { items, payment_method: event.payload.paymentMethod || 'cash', ...gcashFields, discount: amount(event.payload.discountCentavos), tendered: amount(event.payload.amountReceivedCentavos), occurred_at: event.payload.createdAt }
+        const expected = {
+          items,
+          payment_method: event.payload.paymentMethod || 'cash',
+          ...(prior.payload && 'receipt_number' in prior.payload ? { receipt_number: event.payload.receiptNumber } : {}),
+          ...gcashFields,
+          discount: amount(event.payload.discountCentavos),
+          tendered: amount(event.payload.amountReceivedCentavos),
+          occurred_at: event.payload.createdAt,
+        }
         if (JSON.stringify(expected) !== JSON.stringify(prior.payload)) throw failure('OPERATION_PAYLOAD_CONFLICT')
       }
       return prior
@@ -64,16 +102,15 @@ async function prepare(event, user) {
     if (!Array.isArray(sale.items) || !sale.items.length || sale.items.length > 200) throw failure('INVALID_PAYLOAD')
     const lineMap = []
     const items = []
+    const products = await db.storeProducts.where('storeId').equals(scope.storeId).toArray()
     for (const line of sale.items) {
-      const products = await db.storeProducts.where('storeId').equals(scope.storeId).toArray()
-      const product = products.find(candidate =>
-        String(candidate.id) === String(line.productId)
-        || (candidate.catalogProductId != null && String(candidate.catalogProductId) === String(line.productId)),
-      )
+      const product = findMatchingStoreProduct(products, line)
       const matchingUnits = product?.units?.filter(candidate => String(candidate.id) === String(line.unitId)) || []
       const units = matchingUnits.length > 0
         ? matchingUnits
-        : (!line.unitId && Array.isArray(product?.units) && product.units.length === 1 ? [product.units[0]] : [])
+        : (Array.isArray(product?.units) && product.units.length === 1 && line.unitId !== undefined
+            ? [product.units[0]]
+            : (!line.unitId && Array.isArray(product?.units) && product.units.length === 1 ? [product.units[0]] : []))
       const unit = units[0]
       const serverVariantId = product?.serverVariantId
         ?? (isEntityId(product?.catalogProductId) ? String(product.catalogProductId) : isEntityId(product?.id) ? String(product.id) : null)
@@ -107,7 +144,15 @@ async function prepare(event, user) {
         }
       : {}
     const prepared = { version: 2, source, storeId: scope.storeId, actorId: scope.userId, deviceId: event.deviceId, operationId: event.operationId, lineMap,
-      payload: { items, payment_method: sale.paymentMethod, ...gcashPayloadFields, discount: amount(sale.discountCentavos), tendered: amount(sale.amountReceivedCentavos), occurred_at: sale.createdAt } }
+      payload: {
+        items,
+        payment_method: sale.paymentMethod,
+        ...(sale.receiptNumber ? { receipt_number: sale.receiptNumber } : {}),
+        ...gcashPayloadFields,
+        discount: amount(sale.discountCentavos),
+        tendered: amount(sale.amountReceivedCentavos),
+        occurred_at: typeof sale.createdAt === 'string' && sale.createdAt.trim() ? sale.createdAt : new Date(sale.createdAt).toISOString(),
+      } }
     await db.pendingSync.put({ ...stored, hostedRequest: prepared })
     return prepared
   })

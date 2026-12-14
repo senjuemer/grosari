@@ -321,3 +321,110 @@ it('auto-recovers queued sales stuck in FAILED_REVIEW with UNMAPPED_PRODUCT_UNIT
   expect(outcome).toMatchObject({ state: 'synced', synced: 1, pending: 0 })
   expect((await db.pendingSync.get(opUuid)).status).toBe(OUTBOX_STATUS.SYNCED)
 })
+
+it('resolves temporary offline product UUIDs by barcode/name to server BIGINT ID and clears duplicate/idempotent retries', async () => {
+  localStorage.clear()
+  const ownerUser = { id: '11111111-1111-4111-8111-111111111113', storeId: '22222222-1111-4111-8111-111111111113', storeRole: 'owner' }
+  const deviceUuid = '33333333-1111-4111-8111-111111111113'
+  const tempProductUuid = '99999999-1111-4111-8111-111111111113'
+  const tempUnitUuid = 'aaaaaaaa-1111-4111-8111-111111111113'
+  const serverProductId = '502'
+  const opUuid = 'bbbbbbbb-1111-4111-8111-111111111113'
+  const saleUuid = 'cccccccc-1111-4111-8111-111111111113'
+  const snapshotUuid = '88888888-1111-4111-8111-111111111113'
+
+  // Server product hydrated cleanly under BIGINT '502' while offline sale still holds tempProductUuid + barcode
+  await db.storeProducts.put({
+    id: serverProductId,
+    serverVariantId: serverProductId,
+    catalogProductId: 502,
+    storeId: ownerUser.storeId,
+    name: 'Lucky Me Pancit Canton',
+    barcode: '4807770270017',
+    baseUnit: 'pack',
+    stockBase: 20,
+    stockVersion: 0,
+    units: [{ id: serverProductId, serverUnitId: serverProductId, serverVariantId: serverProductId, label: 'Pack', factor: 1, priceCentavos: 1800 }],
+  })
+
+  await db.pendingSync.put({
+    id: opUuid,
+    eventId: opUuid,
+    operationId: opUuid,
+    clientSaleId: saleUuid,
+    saleId: saleUuid,
+    storeId: ownerUser.storeId,
+    userId: ownerUser.id,
+    scopeKey: `${ownerUser.storeId}:${ownerUser.id}`,
+    deviceId: deviceUuid,
+    createdAt: '2026-12-14T12:15:00.000Z',
+    status: OUTBOX_STATUS.RETRY_PENDING,
+    attempts: 2,
+    lastErrorCode: 'SERVER_WAKING',
+    payload: {
+      id: saleUuid,
+      storeId: ownerUser.storeId,
+      userId: ownerUser.id,
+      createdAt: '2026-12-14T12:15:00.000Z',
+      receiptNumber: 'R-20261214-PANCIT',
+      paymentMethod: 'cash',
+      subtotalCentavos: 3600,
+      discountCentavos: 0,
+      totalCentavos: 3600,
+      amountReceivedCentavos: 5000,
+      changeCentavos: 1400,
+      items: [{
+        key: '1',
+        productId: tempProductUuid,
+        unitId: tempUnitUuid,
+        name: 'Lucky Me Pancit Canton',
+        barcode: '4807770270017',
+        unit: 'pkgs',
+        quantity: 2,
+        conversionFactor: 1,
+        unitPriceCentavos: 1800,
+        subtotalCentavos: 3600,
+      }],
+    },
+  })
+
+  const recovered = await repairAndRecoverOutboxOperations(ownerUser)
+  expect(recovered).toBe(1)
+
+  const repaired = await db.pendingSync.get(opUuid)
+  expect(repaired.payload.items[0].productId).toBe(serverProductId)
+  expect(repaired.payload.items[0].unitId).toBe(serverProductId)
+  expect(repaired.status).toBe(OUTBOX_STATUS.READY_FOR_SYNC)
+
+  const completeSalePayloads = []
+  const mockClient = {
+    auth: {
+      getSession: vi.fn(async () => ({ data: { session: { access_token: 'tok-owner', user: { id: ownerUser.id } } }, error: null })),
+      getUser: vi.fn(async () => ({ data: { user: { id: ownerUser.id } }, error: null })),
+    },
+    rpc: vi.fn(async (name, args) => {
+      if (name === 'register_store_device') return { data: deviceUuid, error: null }
+      if (name === 'assert_store_device') return { data: { store_id: ownerUser.storeId, user_id: ownerUser.id, device_id: deviceUuid, role: 'owner', status: 'active' }, error: null }
+      if (name === 'complete_sale') {
+        completeSalePayloads.push(args.payload)
+        return { data: { status: 'applied', sale_id: '9502', receipt_number: args.payload.receipt_number, total: '36.00' }, error: null }
+      }
+      if (name === 'begin_store_sync_snapshot') return { data: snapshotUuid, error: null }
+      if (name === 'read_store_sync_snapshot') {
+        const rows = args.section === 'products'
+          ? [{ id: serverProductId, catalogProductId: 502, storeId: ownerUser.storeId, name: 'Lucky Me Pancit Canton', stockBase: 18, stockVersion: 0, units: [{ id: serverProductId, serverUnitId: serverProductId, serverVariantId: serverProductId, label: 'Pack', factor: 1, priceCentavos: 1800 }] }]
+          : args.section === 'transactions'
+            ? [{ id: '9502', storeId: ownerUser.storeId, operationId: opUuid, actorId: ownerUser.id, createdAt: '2026-12-14T12:15:00.000Z', receiptNumber: 'R-20261214-PANCIT', paymentMethod: 'cash', subtotalCentavos: 3600, discountCentavos: 0, totalCentavos: 3600, amountReceivedCentavos: 5000, changeCentavos: 1400, items: [{ key: '1', productId: serverProductId, unitId: serverProductId, name: 'Lucky Me Pancit Canton', unitLabel: 'Pack', quantity: 2, conversionFactor: 1, unitPriceCentavos: 1800, subtotalCentavos: 3600 }] }]
+            : [opUuid]
+        return { data: { snapshotId: snapshotUuid, storeId: ownerUser.storeId, section: args.section, offset: 0, rows, nextOffset: null }, error: null }
+      }
+      throw new Error(`Unexpected RPC ${name}`)
+    }),
+  }
+
+  const outcome = await syncService.sync(ownerUser, { client: mockClient, allowHosted: true, manual: true })
+  expect(outcome).toMatchObject({ state: 'synced', synced: 1, pending: 0 })
+  expect(completeSalePayloads[0].items[0].expected_variant_id).toBe(serverProductId)
+  expect(completeSalePayloads[0].receipt_number).toBe('R-20261214-PANCIT')
+  expect((await db.pendingSync.get(opUuid)).status).toBe(OUTBOX_STATUS.SYNCED)
+})

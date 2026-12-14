@@ -12,6 +12,7 @@ import {
   createExpressSyncClient,
   shouldUseExpressSyncClient,
   triggerBackendDualDbSync,
+  warmUpBackendHealth,
 } from './expressSyncClient'
 import { resolveProductImageFromStorage, uploadProductImageToStorage } from '../utils/productImage'
 import { notifySyncIssue, notifySyncRestored, notifySyncSuccess } from './notifications'
@@ -65,14 +66,20 @@ const RECOVERABLE_OUTBOX_ERROR_CODES = new Set([
   'DEVICE_REVOKED',
   'AUTH_REQUIRED',
   'UNKNOWN_OUTCOME',
+  'SERVER_WAKING',
+  'NETWORK_ERROR',
+  'NETWORK',
+  'SYNC_FAILED',
   'UNMAPPED_PRODUCT_UNIT',
   'UNIT_MAPPING_CONFLICT',
+  'PRODUCT_NOT_MATCHED',
+  'PRODUCT_UNAVAILABLE',
 ])
 
 /**
- * Automatically repairs queued sales stuck in FAILED_REVIEW / permanent errors
- * (for example, UNMAPPED_PRODUCT_UNIT from legacy product records or missing unit fields)
- * by normalizing every line unit and backfilling server unit/variant IDs before re-queuing.
+ * Automatically repairs queued sales stuck in FAILED_REVIEW / permanent / wake-up errors
+ * by normalizing every line unit, resolving orphaned client product IDs via SKU/barcode/name,
+ * and ensuring finite numeric values & ISO timestamps before re-queuing.
  */
 export async function repairAndRecoverOutboxOperations(user) {
   if (!user?.id || !user?.storeId) return 0
@@ -83,6 +90,26 @@ export async function repairAndRecoverOutboxOperations(user) {
     const storeProducts = await db.storeProducts.where('storeId').equals(scope.storeId).toArray()
     const legacyProducts = await db.products.where('storeId').equals(scope.storeId).toArray().catch(() => [])
     const productById = new Map()
+    const productByBarcode = new Map()
+    const productBySku = new Map()
+    const productByName = new Map()
+
+    const indexLookupKeys = (patched) => {
+      if (!patched) return
+      const idStr = String(patched.id ?? patched.catalogProductId ?? '')
+      if (idStr) productById.set(idStr, patched)
+      if (patched.catalogProductId != null) productById.set(String(patched.catalogProductId), patched)
+      if (patched.serverVariantId != null) productById.set(String(patched.serverVariantId), patched)
+      const bc = typeof patched.barcode === 'string' ? patched.barcode.trim() : ''
+      if (bc && !productByBarcode.has(bc)) productByBarcode.set(bc, patched)
+      const sku = typeof patched.sku === 'string' ? patched.sku.trim().toLowerCase() : ''
+      if (sku && !productBySku.has(sku)) productBySku.set(sku, patched)
+      const nm = typeof patched.name === 'string' ? patched.name.trim().toLowerCase() : ''
+      if (nm) {
+        if (!productByName.has(nm)) productByName.set(nm, patched)
+        else if (String(productByName.get(nm)?.id) !== idStr) productByName.set(nm, null)
+      }
+    }
 
     const normalizeAndIndexProduct = async (product, sourceTable) => {
       if (!product) return null
@@ -121,64 +148,110 @@ export async function repairAndRecoverOutboxOperations(user) {
           await db.products.put(patched)
         }
       }
-      if (idStr) productById.set(idStr, patched)
-      if (product.catalogProductId != null) productById.set(String(product.catalogProductId), patched)
+      indexLookupKeys(patched)
       return patched
     }
 
     for (const p of legacyProducts) await normalizeAndIndexProduct(p, 'products')
     for (const p of storeProducts) {
-      const normalized = await normalizeAndIndexProduct(p, 'storeProducts')
-      if (normalized && !storeProducts.some((row) => String(row.id) === String(normalized.id))) {
-        await db.storeProducts.put({ ...normalized, storeId: scope.storeId })
-      }
+      await normalizeAndIndexProduct(p, 'storeProducts')
     }
 
-    // Backfill any owner-only products into storeProducts if missing
     for (const p of legacyProducts) {
       if (p.id && !storeProducts.some((row) => String(row.id) === String(p.id))) {
         const indexed = productById.get(String(p.id)) || p
         await db.storeProducts.put({ ...indexed, storeId: scope.storeId })
+        indexLookupKeys(indexed)
       }
+    }
+
+    const resolveProductForLine = (line) => {
+      if (!line) return null
+      const direct = productById.get(String(line.productId ?? ''))
+      if (direct) return direct
+      const bc = typeof line.barcode === 'string' ? line.barcode.trim() : ''
+      if (bc && productByBarcode.get(bc)) return productByBarcode.get(bc)
+      const sku = typeof line.sku === 'string' ? line.sku.trim().toLowerCase() : ''
+      if (sku && productBySku.get(sku)) return productBySku.get(sku)
+      const nm = typeof line.name === 'string' ? line.name.trim().toLowerCase() : ''
+      if (nm && productByName.get(nm)) return productByName.get(nm)
+      return null
     }
 
     const events = await db.pendingSync.where('scopeKey').equals(scope.scopeKey).toArray()
     for (const event of events) {
       if (!belongsToScope(event, scope) || event.status === OUTBOX_STATUS.SYNCED) continue
       const isUnitError = event.lastErrorCode === 'UNMAPPED_PRODUCT_UNIT' || event.lastErrorCode === 'UNIT_MAPPING_CONFLICT'
-      const isPermanentRecoverable = event.lastErrorClass === 'permanent' && (isUnitError || !event.lastErrorCode)
-      const isFailedReviewRecoverable = event.status === OUTBOX_STATUS.FAILED_REVIEW && RECOVERABLE_OUTBOX_ERROR_CODES.has(event.lastErrorCode)
+      const isRecoverableCode = RECOVERABLE_OUTBOX_ERROR_CODES.has(event.lastErrorCode)
+      const isPermanentRecoverable = event.lastErrorClass === 'permanent' && (isUnitError || isRecoverableCode || !event.lastErrorCode)
+      const isFailedReviewRecoverable = event.status === OUTBOX_STATUS.FAILED_REVIEW && isRecoverableCode
+      const isRetryRecoverable = event.status === OUTBOX_STATUS.RETRY_PENDING && isRecoverableCode
       const isConflictRecoverable = event.status === OUTBOX_STATUS.CONFLICT && event.lastErrorCode === 'UNIT_MAPPING_CONFLICT'
       const hasMissingItemUnit = Array.isArray(event.payload?.items) && event.payload.items.some((line) => !line?.unit || !line?.unitId)
+      const hasUnmappedTempId = Array.isArray(event.payload?.items) && event.payload.items.some((line) => {
+        const direct = productById.get(String(line?.productId ?? ''))
+        if (direct && isEntityId(direct.serverVariantId || direct.id)) return false
+        const resolved = resolveProductForLine(line)
+        return Boolean(resolved && String(resolved.id) !== String(line?.productId ?? ''))
+      })
 
-      if (!isUnitError && !isPermanentRecoverable && !isFailedReviewRecoverable && !isConflictRecoverable && !hasMissingItemUnit) {
+      if (!isUnitError && !isPermanentRecoverable && !isFailedReviewRecoverable && !isRetryRecoverable && !isConflictRecoverable && !hasMissingItemUnit && !hasUnmappedTempId) {
         continue
       }
 
       const items = Array.isArray(event.payload?.items)
         ? event.payload.items.map((line) => {
-            const matchedProduct = productById.get(String(line.productId ?? '')) || null
+            const matchedProduct = resolveProductForLine(line)
             const matchedUnit = matchedProduct?.units?.find((u) => String(u.id) === String(line.unitId))
               || (matchedProduct?.units?.length === 1 ? matchedProduct.units[0] : matchedProduct?.units?.[0])
               || null
-            const resolvedUnitId = line.unitId ?? matchedUnit?.id ?? (matchedProduct ? String(matchedProduct.id) : null)
+            const resolvedProductId = matchedProduct?.id ? String(matchedProduct.id) : line.productId
+            const resolvedUnitId = matchedUnit?.id ?? line.unitId ?? (matchedProduct ? String(matchedProduct.id) : null)
             const fallbackUnit = matchedProduct?.baseUnit || matchedProduct?.unit || matchedUnit?.label || 'piece'
             const normalizedUnit = normalizeProductUnit(line.unit ?? line.unitLabel, fallbackUnit)
+            const qty = Number.isFinite(Number(line.quantity)) && Number(line.quantity) > 0 ? Number(line.quantity) : 1
+            const factor = Number.isFinite(Number(matchedUnit?.factor ?? line.conversionFactor)) && Number(matchedUnit?.factor ?? line.conversionFactor) > 0
+              ? Number(matchedUnit?.factor ?? line.conversionFactor)
+              : 1
+            const unitPriceCentavos = Number.isFinite(Number(line.unitPriceCentavos))
+              ? Math.round(Number(line.unitPriceCentavos))
+              : Number(matchedUnit?.priceCentavos || 0)
+            const subtotalCentavos = Number.isFinite(Number(line.subtotalCentavos))
+              ? Math.round(Number(line.subtotalCentavos))
+              : Math.round(qty * unitPriceCentavos)
             return {
               ...line,
+              ...(resolvedProductId ? { productId: resolvedProductId } : {}),
               ...(resolvedUnitId ? { unitId: resolvedUnitId } : {}),
               unit: normalizedUnit,
               unitLabel: line.unitLabel || matchedUnit?.label || normalizedUnit,
-              conversionFactor: line.conversionFactor ?? matchedUnit?.factor ?? 1,
+              quantity: qty,
+              conversionFactor: factor,
+              unitPriceCentavos,
+              subtotalCentavos,
             }
           })
         : event.payload?.items
 
-      const shouldResetStatus = isUnitError || isPermanentRecoverable || isFailedReviewRecoverable || isConflictRecoverable
+      const createdAtIso = event.payload?.createdAt && Number.isFinite(Date.parse(event.payload.createdAt))
+        ? new Date(event.payload.createdAt).toISOString()
+        : (event.createdAt && Number.isFinite(Date.parse(event.createdAt)) ? new Date(event.createdAt).toISOString() : new Date().toISOString())
+      const shouldResetStatus = isUnitError || isPermanentRecoverable || isFailedReviewRecoverable || isRetryRecoverable || isConflictRecoverable || hasUnmappedTempId
       const updatedEvent = {
         ...event,
-        payload: event.payload ? { ...event.payload, items } : event.payload,
-        ...(isUnitError || isPermanentRecoverable ? { hostedRequest: undefined } : {}),
+        payload: event.payload
+          ? {
+              ...event.payload,
+              items,
+              createdAt: createdAtIso,
+              subtotalCentavos: Number.isFinite(Number(event.payload.subtotalCentavos)) ? Math.round(Number(event.payload.subtotalCentavos)) : 0,
+              discountCentavos: Number.isFinite(Number(event.payload.discountCentavos)) ? Math.round(Number(event.payload.discountCentavos)) : 0,
+              totalCentavos: Number.isFinite(Number(event.payload.totalCentavos)) ? Math.round(Number(event.payload.totalCentavos)) : 0,
+              amountReceivedCentavos: Number.isFinite(Number(event.payload.amountReceivedCentavos)) ? Math.round(Number(event.payload.amountReceivedCentavos)) : 0,
+              changeCentavos: Number.isFinite(Number(event.payload.changeCentavos)) ? Math.round(Number(event.payload.changeCentavos)) : 0,
+            }
+          : event.payload,
+        ...(isUnitError || isPermanentRecoverable || hasUnmappedTempId ? { hostedRequest: undefined } : {}),
         ...(shouldResetStatus
           ? {
               status: OUTBOX_STATUS.READY_FOR_SYNC,
@@ -339,10 +412,16 @@ export const syncService = Object.freeze({
       let activePhase = 'device'
       const executeAttempt = async (forceReRegister = false) => {
         activePhase = 'device'
-        emitProgress('device', 'Checking terminal and authorization…')
         const syncClient = shouldUseExpressSyncClient(client, supabase)
           ? createExpressSyncClient({ user })
           : client
+        if (manual && syncClient.isExpressSyncClient) {
+          emitProgress('wakeup', 'Connecting to cloud server…')
+          await warmUpBackendHealth({
+            onWakingUp: (msg) => emitProgress('wakeup', msg),
+          }).catch(() => {})
+        }
+        emitProgress('device', 'Checking terminal and authorization…')
         const device = await ensureRegisteredStoreDevice({ user, client: syncClient, allowHosted: true, forceReRegister })
         if (manual) {
           await db.transaction('rw', db.pendingSync, async () => {
@@ -358,6 +437,10 @@ export const syncService = Object.freeze({
           enabled: true,
           clientFactory: async () => syncClient,
           getSession: async () => {
+            if (syncClient.isExpressSyncClient) {
+              const apiToken = getApiSessionToken()
+              return apiToken ? { userId: scope.userId, accessToken: apiToken } : null
+            }
             if (typeof syncClient.auth?.getSession === 'function') {
               const { data } = await syncClient.auth.getSession()
               if (data?.session?.access_token && String(data.session.user?.id) === String(scope.userId)) {

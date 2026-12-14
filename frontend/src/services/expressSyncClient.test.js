@@ -175,4 +175,58 @@ describe('expressSyncClient', () => {
       createSupabaseProduct({ user: owner, product: { name: 'Milk', selling_price: 20 } }),
     ).rejects.toThrow('Your session has expired. Please sign out and sign in again.')
   })
+
+  it('wakes Render via GET /api/health on cold-start 503/timeout, attaches Bearer token, and reports clear 401 session errors', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', 'https://grosari-backend.onrender.com')
+    setApiSessionToken('wakeup.express.jwt')
+
+    const trace = []
+    let saleAttempt = 0
+    const fetchMock = vi.fn(async (url, init) => {
+      trace.push({ url, method: init?.method, auth: init?.headers?.Authorization })
+      if (url.endsWith('/sync/complete_sale')) {
+        saleAttempt += 1
+        if (saleAttempt === 1) {
+          throw new Error('Request timed out')
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: { status: 'applied', sale_id: 77, receipt_number: 'R-77', total: '45.00' },
+          }),
+        }
+      }
+      if (url.endsWith('/api/health')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'ok' }) }
+      }
+      if (url.endsWith('/gcash')) {
+        return { ok: false, status: 401, json: async () => ({ message: 'Token expired' }) }
+      }
+      return { ok: true, status: 200, json: async () => ({}) }
+    })
+
+    const client = createExpressSyncClient({
+      user: { id: '1', storeId: '10', storeRole: 'owner' },
+      fetchImpl: fetchMock,
+    })
+
+    const saleRes = await client.rpc('complete_sale', { target_store: '10', device: '1', operation: '2', payload: {} })
+    expect(saleRes.error).toBeNull()
+    expect(saleRes.data).toMatchObject({ status: 'applied', sale_id: 77, receipt_number: 'R-77' })
+    expect(trace.map((t) => `${t.method} ${t.url}`)).toEqual([
+      'POST https://grosari-backend.onrender.com/api/stores/10/sync/complete_sale',
+      'GET https://grosari-backend.onrender.com/api/health',
+      'POST https://grosari-backend.onrender.com/api/stores/10/sync/complete_sale',
+    ])
+    expect(trace[0].auth).toBe('Bearer wakeup.express.jwt')
+    expect(trace[2].auth).toBe('Bearer wakeup.express.jwt')
+
+    const unauth = await client.from('gcash').insert({ option: 'cash_in', reference_number: 'ABC' }).select('*').single()
+    expect(unauth.error).toMatchObject({
+      code: 'AUTH_REQUIRED',
+      status: 401,
+      message: 'Your login session expired. Please sign out and sign in again to finish syncing.',
+    })
+  })
 })

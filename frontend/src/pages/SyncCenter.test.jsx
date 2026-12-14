@@ -22,6 +22,7 @@ vi.mock('../database/reconciliation', () => ({
   getScopedReconciliationEvents: vi.fn(async () => []),
   getReconciliationNotes: vi.fn(async () => []),
   addReconciliationNote: vi.fn(async () => {}),
+  removeScopedReconciliationEvent: vi.fn(async () => true),
 }))
 
 afterEach(() => {
@@ -178,5 +179,45 @@ describe('SyncCenter', () => {
     const detailsButtons = screen.getAllByRole('button', { name: 'Technical Details' })
     fireEvent.click(detailsButtons[detailsButtons.length - 1])
     expect(await screen.findByText(/Code: UNMAPPED_PRODUCT_UNIT/i)).toBeTruthy()
+  })
+
+  it('shows specific session/server guidance and lets users remove a stuck item under Technical Details', async () => {
+    const recon = await import('../database/reconciliation')
+    let queueEvents = [
+      {
+        operationId: 'stuck-op-1',
+        saleId: 'stuck-sale-1',
+        createdAt: '2026-12-14T12:20:00.000Z',
+        status: 'FAILED_REVIEW',
+        attempts: 1,
+        lastErrorClass: 'unknown_outcome',
+        lastErrorCode: 'AUTH_REQUIRED',
+        manualReviewRequired: true,
+        payload: { totalCentavos: 5000, items: [{ name: 'Coffee', quantity: 1 }] },
+      },
+    ]
+    vi.mocked(recon.getScopedReconciliationEvents).mockImplementation(async () => queueEvents)
+    vi.mocked(recon.removeScopedReconciliationEvent).mockImplementation(async ({ eventId }) => {
+      queueEvents = queueEvents.filter((item) => item.operationId !== eventId)
+      return true
+    })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    render(
+      <MemoryRouter>
+        <SyncCenter />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText(/Your login session expired\. Please sign out and sign in again to finish syncing\./i)).toBeTruthy()
+
+    const detailsButtons = screen.getAllByRole('button', { name: 'Technical Details' })
+    fireEvent.click(detailsButtons[detailsButtons.length - 1])
+
+    const removeBtn = await screen.findByRole('button', { name: 'Remove Stuck Item' })
+    fireEvent.click(removeBtn)
+
+    await waitFor(() => expect(recon.removeScopedReconciliationEvent).toHaveBeenCalledWith({ user: mockUser, eventId: 'stuck-op-1' }))
+    expect(await screen.findByText('No local sales waiting in the synchronization queue.')).toBeTruthy()
   })
 })

@@ -619,6 +619,119 @@ test('normalizeProductUnit handles abbreviations, custom units, and missing fall
   assert.equal(normalizeProductUnit(null), 'piece')
 })
 
+test('executePosCheckout and POST /sales handle duplicate receipt retries idempotently (200 OK) and resolve product by barcode', async () => {
+  let salesRows = []
+  let inventoryQty = 10
+  const dbClient = {
+    from(table) {
+      let op = 'select'
+      let row = null
+      const filters = []
+      const b = {
+        select() { return b },
+        insert(r) { op = 'insert'; row = r; return b },
+        update(r) { op = 'update'; row = r; return b },
+        eq(c, v) { filters.push([c, v]); return b },
+        in() { return b },
+        is() { return b },
+        limit() { return b },
+        maybeSingle() {
+          if (table === 'sales') {
+            const receipt = filters.find(([c]) => c === 'receipt_number')?.[1]
+            const match = salesRows.find((s) => s.receipt_number === receipt) || null
+            return Promise.resolve({ data: match, error: null })
+          }
+          if (table === 'pos') return Promise.resolve({ data: { pos_id: 55, store_id: 10, user_id: 1, product_id: 202 }, error: null })
+          return Promise.resolve({ data: null, error: null })
+        },
+        single() {
+          if (table === 'sales' && op === 'insert') {
+            const inserted = { sale_id: 700 + salesRows.length + 1, ...row }
+            salesRows.push(inserted)
+            return Promise.resolve({ data: inserted, error: null })
+          }
+          if (table === 'sync' && op === 'insert') {
+            return Promise.resolve({ data: { sync_id: 1, ...row }, error: null })
+          }
+          return Promise.resolve({ data: { id: 1, ...row }, error: null })
+        },
+        then(res, rej) {
+          if (table === 'products') {
+            return Promise.resolve({
+              data: [{ product_id: 202, store_id: 10, sku: 'SKU-202', barcode: '4800000202', name: 'Coke Mismo', unit_code: 'bottle', unit_label: 'Bottle', conversion_factor: 1, selling_price: 20, purchase_cost: 15 }],
+              error: null,
+            }).then(res, rej)
+          }
+          if (table === 'inventory') {
+            if (op === 'update' && row?.quantity != null) {
+              inventoryQty = row.quantity
+            }
+            return Promise.resolve({
+              data: [{ inventory_id: 302, product_id: 202, store_id: 10, quantity: inventoryQty, reorder_level: 2 }],
+              error: null,
+            }).then(res, rej)
+          }
+          return Promise.resolve({ data: [], error: null }).then(res, rej)
+        },
+      }
+      return b
+    },
+  }
+
+  const first = await executePosCheckout(dbClient, {
+    storeId: '10',
+    userId: '1',
+    role: 'owner',
+    receiptNumber: 'R-20261214-DUP1',
+    items: [{ productId: 'offline-temp-uuid', barcode: '4800000202', quantity: 2, unit: 'bottles', unitPrice: 20 }],
+  })
+  assert.equal(first.status, 'applied')
+  assert.equal(first.receipt_number, 'R-20261214-DUP1')
+  assert.equal(inventoryQty, 8)
+  assert.equal(salesRows.length, 1)
+
+  const duplicate = await executePosCheckout(dbClient, {
+    storeId: '10',
+    userId: '1',
+    role: 'owner',
+    receiptNumber: 'R-20261214-DUP1',
+    items: [{ productId: 'offline-temp-uuid', barcode: '4800000202', quantity: 2, unit: 'bottles', unitPrice: 20 }],
+  })
+  assert.equal(duplicate.status, 'applied')
+  assert.equal(duplicate.deduplicated, true)
+  assert.equal(inventoryQty, 8)
+  assert.equal(salesRows.length, 1)
+
+  const authStack = {
+    requireSupabaseAuth(req, _res, next) { req.supabaseAuth = { userId: '1', role: 'owner' }; next() },
+    requireStoreMembership() { return (_req, _res, next) => next() },
+    requireStorePermission() {
+      return (req, _res, next) => { req.storeAuthorization = { storeId: '10', role: 'owner' }; next() }
+    },
+  }
+  const app = express()
+  app.use('/api', express.json(), createSyncRouter({ authStack, clientFactory: () => dbClient }))
+  const srv = app.listen(0, '127.0.0.1')
+  await once(srv, 'listening')
+  try {
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/stores/10/sales`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        operation_id: 'op-dup-1',
+        receipt_number: 'R-20261214-DUP1',
+        items: [{ productId: 'offline-temp-uuid', barcode: '4800000202', quantity: 2, unit: 'bottles', unitPrice: 20 }],
+      }),
+    })
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.data.deduplicated, true)
+    assert.equal(salesRows.length, 1)
+  } finally {
+    await new Promise((resolve) => srv.close(resolve))
+  }
+})
+
 test('GET /api/stores/:storeId/bootstrap returns complete 10-table snapshot with role-based field scoping', async () => {
   const bootstrapDb = {
     storage: {
@@ -834,4 +947,117 @@ test('normalizeProductUnit handles abbreviations, custom units, and missing fall
   assert.equal(normalizeProductUnit('roll'), 'roll')
   assert.equal(normalizeProductUnit('', 'bottle'), 'bottle')
   assert.equal(normalizeProductUnit(null), 'piece')
+})
+
+test('executePosCheckout and POST /sales handle duplicate receipt retries idempotently (200 OK) and resolve product by barcode', async () => {
+  let salesRows = []
+  let inventoryQty = 10
+  const dbClient = {
+    from(table) {
+      let op = 'select'
+      let row = null
+      const filters = []
+      const b = {
+        select() { return b },
+        insert(r) { op = 'insert'; row = r; return b },
+        update(r) { op = 'update'; row = r; return b },
+        eq(c, v) { filters.push([c, v]); return b },
+        in() { return b },
+        is() { return b },
+        limit() { return b },
+        maybeSingle() {
+          if (table === 'sales') {
+            const receipt = filters.find(([c]) => c === 'receipt_number')?.[1]
+            const match = salesRows.find((s) => s.receipt_number === receipt) || null
+            return Promise.resolve({ data: match, error: null })
+          }
+          if (table === 'pos') return Promise.resolve({ data: { pos_id: 55, store_id: 10, user_id: 1, product_id: 202 }, error: null })
+          return Promise.resolve({ data: null, error: null })
+        },
+        single() {
+          if (table === 'sales' && op === 'insert') {
+            const inserted = { sale_id: 700 + salesRows.length + 1, ...row }
+            salesRows.push(inserted)
+            return Promise.resolve({ data: inserted, error: null })
+          }
+          if (table === 'sync' && op === 'insert') {
+            return Promise.resolve({ data: { sync_id: 1, ...row }, error: null })
+          }
+          return Promise.resolve({ data: { id: 1, ...row }, error: null })
+        },
+        then(res, rej) {
+          if (table === 'products') {
+            return Promise.resolve({
+              data: [{ product_id: 202, store_id: 10, sku: 'SKU-202', barcode: '4800000202', name: 'Coke Mismo', unit_code: 'bottle', unit_label: 'Bottle', conversion_factor: 1, selling_price: 20, purchase_cost: 15 }],
+              error: null,
+            }).then(res, rej)
+          }
+          if (table === 'inventory') {
+            if (op === 'update' && row?.quantity != null) {
+              inventoryQty = row.quantity
+            }
+            return Promise.resolve({
+              data: [{ inventory_id: 302, product_id: 202, store_id: 10, quantity: inventoryQty, reorder_level: 2 }],
+              error: null,
+            }).then(res, rej)
+          }
+          return Promise.resolve({ data: [], error: null }).then(res, rej)
+        },
+      }
+      return b
+    },
+  }
+
+  const first = await executePosCheckout(dbClient, {
+    storeId: '10',
+    userId: '1',
+    role: 'owner',
+    receiptNumber: 'R-20261214-DUP1',
+    items: [{ productId: 'offline-temp-uuid', barcode: '4800000202', quantity: 2, unit: 'bottles', unitPrice: 20 }],
+  })
+  assert.equal(first.status, 'applied')
+  assert.equal(first.receipt_number, 'R-20261214-DUP1')
+  assert.equal(inventoryQty, 8)
+  assert.equal(salesRows.length, 1)
+
+  const duplicate = await executePosCheckout(dbClient, {
+    storeId: '10',
+    userId: '1',
+    role: 'owner',
+    receiptNumber: 'R-20261214-DUP1',
+    items: [{ productId: 'offline-temp-uuid', barcode: '4800000202', quantity: 2, unit: 'bottles', unitPrice: 20 }],
+  })
+  assert.equal(duplicate.status, 'applied')
+  assert.equal(duplicate.deduplicated, true)
+  assert.equal(inventoryQty, 8)
+  assert.equal(salesRows.length, 1)
+
+  const authStack = {
+    requireSupabaseAuth(req, _res, next) { req.supabaseAuth = { userId: '1', role: 'owner' }; next() },
+    requireStoreMembership() { return (_req, _res, next) => next() },
+    requireStorePermission() {
+      return (req, _res, next) => { req.storeAuthorization = { storeId: '10', role: 'owner' }; next() }
+    },
+  }
+  const app = express()
+  app.use('/api', express.json(), createSyncRouter({ authStack, clientFactory: () => dbClient }))
+  const srv = app.listen(0, '127.0.0.1')
+  await once(srv, 'listening')
+  try {
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/stores/10/sales`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        operation_id: 'op-dup-1',
+        receipt_number: 'R-20261214-DUP1',
+        items: [{ productId: 'offline-temp-uuid', barcode: '4800000202', quantity: 2, unit: 'bottles', unitPrice: 20 }],
+      }),
+    })
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.data.deduplicated, true)
+    assert.equal(salesRows.length, 1)
+  } finally {
+    await new Promise((resolve) => srv.close(resolve))
+  }
 })

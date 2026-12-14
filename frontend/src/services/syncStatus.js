@@ -26,8 +26,13 @@ const ERROR_GUIDES = {
   },
   AUTH_REQUIRED: {
     title: 'Session authentication expired',
-    explanation: 'Your Supabase login session must be refreshed before syncing with the cloud.',
-    action: 'Refresh the page or sign in again, then retry synchronization.',
+    explanation: 'Your login session expired. Please sign out and sign in again to finish syncing.',
+    action: 'Sign out and sign in again, then tap Sync Now.',
+  },
+  SESSION_EXPIRED: {
+    title: 'Session authentication expired',
+    explanation: 'Your login session expired. Please sign out and sign in again to finish syncing.',
+    action: 'Sign out and sign in again, then tap Sync Now.',
   },
   STORE_ACCESS_DENIED: {
     title: 'Store access permission denied',
@@ -78,6 +83,31 @@ const ERROR_GUIDES = {
     title: 'Sales waiting to finish uploading',
     explanation: 'Your sales are safely saved on this device and waiting for the next upload.',
     action: 'Tap Sync Now or Retry synchronization to upload now.',
+  },
+  SERVER_WAKING: {
+    title: 'Server is waking up',
+    explanation: 'Server is waking up — retrying automatically. Your sales remain safely saved on this device.',
+    action: 'Wait a few seconds or tap Retry synchronization once connected.',
+  },
+  PRODUCT_NOT_MATCHED: {
+    title: 'Item could not be matched to a store product',
+    explanation: 'Item data could not be matched to a store product. Check Inventory or remove the stuck item under Technical Details.',
+    action: 'Verify the product exists in Inventory, or open Technical Details to remove a corrupted item.',
+  },
+  PRODUCT_UNAVAILABLE: {
+    title: 'Item could not be matched to a store product',
+    explanation: 'Item data could not be matched to a store product. Check Inventory or remove the stuck item under Technical Details.',
+    action: 'Verify the product exists in Inventory, or open Technical Details to remove a corrupted item.',
+  },
+  INVALID_PAYLOAD: {
+    title: 'Sale details could not be matched',
+    explanation: 'Item data could not be matched to a store product or valid total. Open Technical Details to review or remove this queued item.',
+    action: 'Open Technical Details below to inspect or remove the stuck item.',
+  },
+  SYNC_FAILED: {
+    title: 'Cloud server did not respond in time',
+    explanation: 'Server is waking up — retrying automatically. Tap Sync Now in a few seconds if it is still queued.',
+    action: 'Tap Retry synchronization to finish uploading.',
   },
 }
 

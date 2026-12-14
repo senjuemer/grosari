@@ -1,7 +1,7 @@
 import { db } from '../database/localDb'
 import { visibleProduct, visibleSale } from '../database/cachePermissions'
 import { getLocalScope, scopedFields } from '../database/localScope'
-import { buildApiUrl, resolveApiBaseUrl } from './apiBaseUrl'
+import { fetchWithColdStartWakeup, resolveApiBaseUrl } from './apiBaseUrl'
 import { invalidateAnalyticsCache } from './analyticsData'
 import { getApiSessionToken } from './mobilePinAuth'
 import { applyRealtimeStoreProfileUpdate } from './storeProfile'
@@ -142,13 +142,17 @@ export async function bootstrapStoreFromCloud({
 
   let response
   try {
-    response = await fetchImpl(buildApiUrl(`/api/stores/${encodeURIComponent(storeId)}/bootstrap`), {
+    response = await fetchWithColdStartWakeup(`/api/stores/${encodeURIComponent(storeId)}/bootstrap`, {
       method: 'GET',
       credentials: 'omit',
       headers: {
         Accept: 'application/json',
         Authorization: `Bearer ${token}`,
       },
+    }, {
+      timeoutMs: 60_000,
+      fetchImpl,
+      dispatchProgress: true,
     })
   } catch (err) {
     return { hydrated: false, error: err?.message || 'Bootstrap request failed.' }

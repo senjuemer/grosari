@@ -100,6 +100,7 @@ export async function syncGcashRecordToCloud({ record, user, client = supabase, 
         reference_number: cleanRef,
         occurred_at: record.transactionAt || record.createdAt || nowIso,
         created_at: nowIso,
+        ...(activeClient.isExpressSyncClient ? { operation_id: operationId } : {}),
       })
       .select('*')
       .single()
@@ -228,6 +229,7 @@ export async function saveStoreEload({ user, network, mobileNumber, promoName = 
           service_fee: pesosNumber(localRecord.serviceFeeCentavos),
           reference_number: localRecord.reference.slice(0, 64),
           created_at: now,
+          ...(activeClient.isExpressSyncClient ? { operation_id: operationId } : {}),
         })
         .select('*')
         .single()
@@ -330,6 +332,7 @@ export async function flushPendingLedgerRecords({ user, client = supabase, allow
           service_fee: pesosNumber(row.serviceFeeCentavos || 0),
           reference_number: String(row.reference || '').slice(0, 64),
           created_at: row.createdAt || nowIso,
+          ...(activeClient.isExpressSyncClient ? { operation_id: row.operationId || createSecureUuid() } : {}),
         })
         .select('*')
         .single()

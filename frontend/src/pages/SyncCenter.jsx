@@ -13,7 +13,7 @@ import {
 import { Link } from 'react-router-dom'
 import PageHeader from '../components/common/PageHeader'
 import { useAuth } from '../context/AuthContext'
-import { addReconciliationNote, getReconciliationNotes, getScopedReconciliationEvents } from '../database/reconciliation'
+import { addReconciliationNote, getReconciliationNotes, getScopedReconciliationEvents, removeScopedReconciliationEvent } from '../database/reconciliation'
 import { getSyncDiagnostics, isHostedSyncEnabled, syncService } from '../services/sync'
 import { deriveSyncStatusSummary, describeSyncError, formatSyncQueueStatus } from '../services/syncStatus'
 import { formatPeso } from '../utils/currency'
@@ -213,6 +213,24 @@ export default function SyncCenter({ embedded = false }) {
     }
   }
 
+  const handleRemoveStuckItem = async (eventId) => {
+    if (!eventId || typeof removeScopedReconciliationEvent !== 'function') return
+    const confirmed = typeof window?.confirm === 'function'
+      ? window.confirm('Remove this stuck item from the sync queue? Only remove items that cannot finish uploading.')
+      : true
+    if (!confirmed) return
+    try {
+      await removeScopedReconciliationEvent({ user, eventId })
+      await load()
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('grosari:sync-completed'))
+      }
+      setCheckFeedback({ tone: 'neutral', text: 'Stuck item removed from the synchronization queue.' })
+    } catch (error) {
+      setCheckFeedback({ tone: 'error', text: error.message || 'Could not remove stuck item.' })
+    }
+  }
+
   const handleIssueMirrorClient = async () => {
     if (mirrorBusy || !storeId) return
     setMirrorBusy(true)
@@ -379,7 +397,7 @@ export default function SyncCenter({ embedded = false }) {
   const primaryButtonLabel = !transportEnabled
     ? 'Sync disabled'
     : syncing
-      ? 'Synchronizing…'
+      ? (/connecting to cloud server/i.test(progressStep) ? 'Connecting to cloud server…' : 'Synchronizing…')
       : summary.key === 'error' || summary.key === 'cloud_refresh_failed'
         ? 'Retry synchronization'
         : summary.key === 'up_to_date'
@@ -737,11 +755,24 @@ export default function SyncCenter({ embedded = false }) {
                     {techOpen ? 'Hide Technical Details' : 'Technical Details'}
                   </button>
                   {techOpen && (
-                    <div className="mt-2 space-y-1 rounded-xl border border-slate-100 bg-slate-50 p-3 text-[11px] text-slate-600">
-                      <p>Operation ID: {item.operationId || 'unidentified'}</p>
-                      <p>Sale ID: {item.saleId || 'unidentified'}</p>
-                      <p>Attempts: {item.attempts ?? 0} · Error class: {item.lastErrorClass || 'none'} · Review required: {item.manualReviewRequired ? 'yes' : 'no'}</p>
-                      {item.lastErrorCode && <p>Code: {item.lastErrorCode}</p>}
+                    <div className="mt-2 space-y-2 rounded-xl border border-slate-100 bg-slate-50 p-3 text-[11px] text-slate-600">
+                      <div className="space-y-1">
+                        <p>Operation ID: {item.operationId || 'unidentified'}</p>
+                        <p>Sale ID: {item.saleId || 'unidentified'}</p>
+                        <p>Attempts: {item.attempts ?? 0} · Error class: {item.lastErrorClass || 'none'} · Review required: {item.manualReviewRequired ? 'yes' : 'no'}</p>
+                        {item.lastErrorCode && <p>Code: {item.lastErrorCode}</p>}
+                      </div>
+                      {item.status !== 'SYNCED' && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveStuckItem(item.operationId)}
+                            className="rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50"
+                          >
+                            Remove Stuck Item
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

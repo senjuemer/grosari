@@ -348,46 +348,120 @@ export async function executePosCheckout(client, {
 
   const sid = dbId(storeId)
   const uid = userId != null ? dbId(userId) : null
-  const nowIso = (now instanceof Date ? now : new Date(now)).toISOString()
+  const parsedNow = now instanceof Date ? now : new Date(now)
+  const nowIso = Number.isFinite(parsedNow.getTime()) ? parsedNow.toISOString() : new Date().toISOString()
+  const explicitReceipt = receiptNumber != null && String(receiptNumber).trim() ? String(receiptNumber).trim().slice(0, 40) : null
   const finalReceiptNumber = String(
-    receiptNumber || `R-${nowIso.slice(0, 10).replaceAll('-', '')}-${randomUUID().slice(-6).toUpperCase()}`,
+    explicitReceipt || `R-${nowIso.slice(0, 10).replaceAll('-', '')}-${randomUUID().slice(-6).toUpperCase()}`,
   ).slice(0, 40)
 
-  const productIds = [...new Set(items.map((item) => dbId(item.productId ?? item.product_id ?? item.expected_variant_id ?? item.unit_id)).filter((v) => v != null))]
-  if (productIds.length === 0) {
+  // Idempotent duplicate check: if a retry arrives for an already-completed receipt, return 200 cleanly.
+  if (explicitReceipt) {
+    const existingSaleRes = await client
+      .from('sales')
+      .select('sale_id,receipt_number,total_amount,change_amount,status,pos!inner(store_id)')
+      .eq('pos.store_id', sid)
+      .eq('receipt_number', explicitReceipt)
+      .eq('status', 'completed')
+      .limit(1)
+      .maybeSingle()
+    if (!existingSaleRes?.error && existingSaleRes?.data?.sale_id != null) {
+      const existingSale = existingSaleRes.data
+      const existingTotal = roundMoney(existingSale.total_amount ?? 0)
+      return {
+        status: 'applied',
+        sale_id: existingSale.sale_id,
+        receipt_number: existingSale.receipt_number || explicitReceipt,
+        total: existingTotal.toFixed(2),
+        totalCentavos: Math.round(existingTotal * 100),
+        changeCentavos: Math.round(roundMoney(existingSale.change_amount ?? 0) * 100),
+        lines: [],
+        deduplicated: true,
+      }
+    }
+  }
+
+  const requestedIds = [...new Set(items.map((item) => dbId(item.productId ?? item.product_id ?? item.expected_variant_id ?? item.unit_id)).filter((v) => v != null))]
+  const hasMetadataFallback = items.some((item) => item?.sku || item?.barcode || item?.name)
+  if (requestedIds.length === 0 && !hasMetadataFallback) {
     throw Object.assign(new Error('Valid product IDs are required.'), { code: 'INVALID_PAYLOAD' })
   }
 
-  const [productsRes, inventoryRes] = await Promise.all([
-    client
+  let productRows = []
+  if (requestedIds.length > 0) {
+    const productsRes = await client
       .from('products')
-      .select('product_id,store_id,name,unit_code,unit_label,conversion_factor,purchase_cost,selling_price')
+      .select('product_id,store_id,sku,barcode,name,unit_code,unit_label,conversion_factor,purchase_cost,selling_price')
       .eq('store_id', sid)
-      .in('product_id', productIds),
-    client
+      .in('product_id', requestedIds)
+    if (productsRes?.error) {
+      throw Object.assign(new Error('Could not verify product inventory.'), { code: 'LOCAL_DATABASE_UNAVAILABLE' })
+    }
+    productRows = productsRes.data || []
+  }
+
+  const foundIdSet = new Set(productRows.map((p) => String(p.product_id)))
+  const missingAnyLine = items.some((item) => !foundIdSet.has(String(dbId(item.productId ?? item.product_id ?? item.expected_variant_id ?? item.unit_id))))
+  if (missingAnyLine && hasMetadataFallback) {
+    const allProdRes = await client
+      .from('products')
+      .select('product_id,store_id,sku,barcode,name,unit_code,unit_label,conversion_factor,purchase_cost,selling_price')
+      .eq('store_id', sid)
+    if (!allProdRes?.error && Array.isArray(allProdRes.data)) {
+      productRows = allProdRes.data
+    }
+  }
+
+  const resolvedProductIds = [...new Set(productRows.map((p) => dbId(p.product_id)).filter((v) => v != null))]
+  const inventoryRes = resolvedProductIds.length > 0
+    ? await client
       .from('inventory')
       .select('inventory_id,product_id,store_id,quantity,reorder_level')
       .eq('store_id', sid)
-      .in('product_id', productIds),
-  ])
+      .in('product_id', resolvedProductIds)
+    : { data: [], error: null }
 
-  if (productsRes?.error || inventoryRes?.error) {
+  if (inventoryRes?.error) {
     throw Object.assign(new Error('Could not verify product inventory.'), { code: 'LOCAL_DATABASE_UNAVAILABLE' })
   }
 
-  const productsById = new Map((productsRes.data || []).map((p) => [String(p.product_id), p]))
+  const productsById = new Map(productRows.map((p) => [String(p.product_id), p]))
   const inventoryByProductId = new Map((inventoryRes.data || []).map((inv) => [String(inv.product_id), inv]))
+
+  const findProductForLine = (item) => {
+    const rawPid = dbId(item.productId ?? item.product_id ?? item.expected_variant_id ?? item.unit_id)
+    if (rawPid != null && productsById.has(String(rawPid))) {
+      return productsById.get(String(rawPid))
+    }
+    const cleanBarcode = typeof item.barcode === 'string' ? item.barcode.trim() : ''
+    if (cleanBarcode) {
+      const match = productRows.find((p) => String(p.barcode || '').trim() === cleanBarcode)
+      if (match) return match
+    }
+    const cleanSku = typeof item.sku === 'string' ? item.sku.trim().toLowerCase() : ''
+    if (cleanSku) {
+      const match = productRows.find((p) => String(p.sku || '').trim().toLowerCase() === cleanSku)
+      if (match) return match
+    }
+    const cleanName = typeof item.name === 'string' ? item.name.trim().toLowerCase() : ''
+    if (cleanName) {
+      const matches = productRows.filter((p) => String(p.name || '').trim().toLowerCase() === cleanName)
+      if (matches.length === 1) return matches[0]
+    }
+    return null
+  }
 
   const pendingDeductions = new Map()
   const preparedLines = []
   let subtotal = 0
 
   for (const item of items) {
-    const pid = dbId(item.productId ?? item.product_id ?? item.expected_variant_id ?? item.unit_id)
-    const product = productsById.get(String(pid))
+    const product = findProductForLine(item)
     if (!product) {
-      throw Object.assign(new Error(`Product ${pid} was not found in store ${sid}.`), { code: 'PRODUCT_UNAVAILABLE' })
+      const rawPid = item.productId ?? item.product_id ?? item.expected_variant_id ?? item.unit_id ?? item.name ?? 'unknown'
+      throw Object.assign(new Error(`Product ${rawPid} was not matched in store ${sid}.`), { code: 'PRODUCT_NOT_MATCHED' })
     }
+    const pid = dbId(product.product_id)
     const qty = roundQty(item.quantity)
     if (!Number.isFinite(qty) || qty <= 0) {
       throw Object.assign(new Error('Item quantity must be greater than zero.'), { code: 'INVALID_PAYLOAD' })

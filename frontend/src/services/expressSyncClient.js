@@ -1,4 +1,4 @@
-import { buildApiUrl, resolveApiBaseUrl } from './apiBaseUrl'
+import { buildApiUrl, fetchWithColdStartWakeup, resolveApiBaseUrl } from './apiBaseUrl'
 import { getApiSessionToken } from './mobilePinAuth'
 
 export function emitLocalMutation(entityType = 'all') {
@@ -17,13 +17,40 @@ export function shouldUseExpressSyncClient(client, defaultClient) {
   )
 }
 
-async function apiJson(path, { method = 'GET', body = null, fetchImpl = globalThis.fetch } = {}) {
+export async function warmUpBackendHealth({ fetchImpl = globalThis.fetch, onWakingUp = null } = {}) {
+  if (!resolveApiBaseUrl({}) && import.meta.env?.MODE === 'test') return { ok: true, skipped: true }
+  try {
+    const response = await fetchWithColdStartWakeup('/api/health', {
+      method: 'GET',
+      credentials: 'omit',
+      headers: { Accept: 'application/json' },
+    }, {
+      timeoutMs: 25_000,
+      healthTimeoutMs: 55_000,
+      fetchImpl,
+      onWakingUp,
+      dispatchProgress: true,
+    })
+    return { ok: Boolean(response?.ok), status: response?.status ?? 0 }
+  } catch {
+    return { ok: false, status: 0 }
+  }
+}
+
+async function apiJson(path, { method = 'GET', body = null, fetchImpl = globalThis.fetch, onWakingUp = null } = {}) {
   const token = getApiSessionToken()
   if (!token) {
-    return { data: null, error: { code: 'AUTH_REQUIRED', status: 401, message: 'Session token missing.' } }
+    return {
+      data: null,
+      error: {
+        code: 'AUTH_REQUIRED',
+        status: 401,
+        message: 'Your login session expired. Please sign out and sign in again to finish syncing.',
+      },
+    }
   }
   try {
-    const response = await fetchImpl(buildApiUrl(path), {
+    const response = await fetchWithColdStartWakeup(path, {
       method,
       credentials: 'omit',
       headers: {
@@ -32,15 +59,20 @@ async function apiJson(path, { method = 'GET', body = null, fetchImpl = globalTh
         ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
       },
       ...(body !== null ? { body: JSON.stringify(body) } : {}),
+    }, {
+      timeoutMs: 60_000,
+      fetchImpl,
+      onWakingUp,
+      dispatchProgress: true,
     })
     if (!response || typeof response.ok !== 'boolean') {
       const status = response?.status ?? response?.response?.status ?? 0
       return {
         data: null,
         error: {
-          code: 'NETWORK_ERROR',
+          code: 'SERVER_WAKING',
           status,
-          message: response?.error?.message || response?.message || 'No response from server.',
+          message: response?.error?.message || response?.message || 'Cloud server did not respond. Tap Sync Now again in a moment.',
         },
       }
     }
@@ -51,9 +83,29 @@ async function apiJson(path, { method = 'GET', body = null, fetchImpl = globalTh
         return {
           data: null,
           error: {
-            code: 'SESSION_EXPIRED',
+            code: 'AUTH_REQUIRED',
             status: 401,
-            message: 'Your session has expired. Please sign out and sign in again.',
+            message: 'Your login session expired. Please sign out and sign in again to finish syncing.',
+          },
+        }
+      }
+      if (status === 403) {
+        return {
+          data: null,
+          error: {
+            code: 'STORE_ACCESS_DENIED',
+            status: 403,
+            message: payload?.error?.message || payload?.message || 'Store access permission was denied.',
+          },
+        }
+      }
+      if ([502, 503, 504].includes(status)) {
+        return {
+          data: null,
+          error: {
+            code: payload?.error?.code || 'SERVER_WAKING',
+            status,
+            message: payload?.error?.message || payload?.message || 'Cloud server is waking up. Tap Sync Now again in a few seconds.',
           },
         }
       }
@@ -70,7 +122,13 @@ async function apiJson(path, { method = 'GET', body = null, fetchImpl = globalTh
   } catch (err) {
     return {
       data: null,
-      error: { code: 'NETWORK_ERROR', status: 0, message: err?.message || 'Network unavailable' },
+      error: {
+        code: 'SERVER_WAKING',
+        status: 0,
+        message: err?.name === 'AbortError' || /timeout/i.test(String(err?.message || ''))
+          ? 'Cloud server took too long to wake up. Tap Sync Now again in a moment.'
+          : (err?.message || 'Network unavailable while connecting to cloud server.'),
+      },
     }
   }
 }

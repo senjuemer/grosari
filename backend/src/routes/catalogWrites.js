@@ -189,6 +189,19 @@ export function createCatalogWrites({
             .single()
 
           if (productInsert.error || !productInsert.data) {
+            if (productInsert.error?.code === '23505' && (body.operation_id || body.operationId)) {
+              const dupLookup = await client
+                .from('products')
+                .select('*')
+                .eq('store_id', sid)
+                .eq(barcode ? 'barcode' : 'sku', barcode || sku)
+                .limit(1)
+                .maybeSingle()
+              if (!dupLookup?.error && dupLookup?.data) {
+                const invLookup = await client.from('inventory').select('*').eq('store_id', sid).eq('product_id', dupLookup.data.product_id).maybeSingle()
+                return { data: sanitizeProductRow(dupLookup.data, req.storeAuthorization.role, invLookup?.data), deduplicated: true }
+              }
+            }
             return { error: productInsert.error || { code: '503', message: 'Product insert failed.' } }
           }
 

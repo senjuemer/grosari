@@ -33,6 +33,40 @@ export async function getScopedReconciliationEvents(user) {
   return events.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).map(publicEvent)
 }
 
+export async function removeScopedReconciliationEvent({ user, eventId }) {
+  if (!user || !eventId) return false
+  const scope = getLocalScope(user)
+  const existing = await db.pendingSync.get(eventId)
+  if (!existing || !belongsToScope(existing, scope)) {
+    throw new Error('This queued item was not found in the active account.')
+  }
+  await db.pendingSync.delete(eventId)
+
+  const remaining = (await db.pendingSync.where('scopeKey').equals(scope.scopeKey).filter((ev) => belongsToScope(ev, scope) && ev.status !== 'SYNCED').toArray())
+  const hasFailedRemaining = remaining.some((ev) => ['FAILED_REVIEW', 'CONFLICT', 'RETRY_PENDING'].includes(ev.status))
+  if (!hasFailedRemaining) {
+    try {
+      const metaKey = `grosari:sync-meta:v1:${scope.scopeKey}`
+      const raw = globalThis.localStorage?.getItem(metaKey)
+      if (raw) {
+        const current = JSON.parse(raw)
+        if (current?.lastErrorCode) {
+          globalThis.localStorage?.setItem(metaKey, JSON.stringify({
+            ...current,
+            lastStatus: remaining.length ? 'pending' : 'synced',
+            lastErrorCode: null,
+            lastErrorPhase: null,
+            lastErrorMessage: null,
+          }))
+        }
+      }
+    } catch {
+      /* ignore storage access errors */
+    }
+  }
+  return true
+}
+
 export async function addReconciliationNote({ user, eventId, note }) {
   const scope = getLocalScope(user)
   const event = await db.pendingSync.get(eventId)

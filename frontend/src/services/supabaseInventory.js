@@ -212,6 +212,7 @@ export async function createSupabaseProduct({ user, product, client = supabase }
         ? {
             quantity: Number(product.initial_quantity ?? product.quantity ?? 0),
             reorder_level: Number(product.reorder_level ?? 0),
+            ...(product.operation_id || product.operationId ? { operation_id: product.operation_id || product.operationId } : {}),
           }
         : {}),
       created_at: nowIso,

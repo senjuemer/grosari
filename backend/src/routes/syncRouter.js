@@ -409,6 +409,7 @@ export function createSyncRouter({
               gcashReference: payload.reference || payload.gcash_reference || null,
               receiptNumber: payload.receipt_number || payload.receiptNumber || null,
               utangCustomer: payload.utang || null,
+              now: payload.occurred_at || payload.sold_at || payload.created_at || new Date(),
             }
             const outcome = client?.isMysql10Table
               ? await executeMysqlPosCheckout(client.pool, {
@@ -556,7 +557,10 @@ export function createSyncRouter({
         if (['STOCK_VERSION_CONFLICT', 'STOCK_CONFLICT', 'PRICE_CONFLICT'].includes(error?.code)) {
           return res.status(409).json({ error: { code: error.code, message: error.code } })
         }
-        if (['INVALID_PAYLOAD', 'INVALID_TENDER', 'PRODUCT_UNAVAILABLE'].includes(error?.code)) {
+        if (['PRODUCT_NOT_MATCHED', 'PRODUCT_UNAVAILABLE'].includes(error?.code)) {
+          return res.status(400).json({ error: { code: 'PRODUCT_NOT_MATCHED', message: error.message } })
+        }
+        if (['INVALID_PAYLOAD', 'INVALID_TENDER'].includes(error?.code)) {
           return res.status(400).json({ error: { code: '22023', message: error.message } })
         }
         return next(error)
@@ -566,7 +570,80 @@ export function createSyncRouter({
     },
   )
 
-  // POST /stores/:storeId/gcash -> inserts into `gcash` and `sync`
+  // POST /stores/:storeId/sales -> idempotent REST sale creation/replay across 10 tables
+  router.post(
+    '/stores/:storeId/sales',
+    authStack.requireSupabaseAuth,
+    authStack.requireStorePermission(store, 'sales.create'),
+    async (req, res, next) => {
+      try {
+        const storeId = req.storeAuthorization.storeId
+        const role = req.storeAuthorization.role
+        const userId = req.supabaseAuth.userId
+        const body = req.body || {}
+        const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
+        const opKey = body.operation_id || body.operationId || body.client_tx_id || body.receipt_number || body.receiptNumber || null
+        const opCacheKey = opKey ? `${storeId}:sale:${opKey}` : null
+
+        const runSale = async () => {
+          if (opCacheKey && completedOperations.has(opCacheKey)) {
+            return { data: { ...completedOperations.get(opCacheKey).result, deduplicated: true } }
+          }
+          const checkoutArgs = {
+            storeId,
+            userId,
+            role,
+            items: body.items || [],
+            paymentMethod: body.payment_method || body.paymentMethod || 'cash',
+            discountType: body.discount_type || body.discountType || 'fixed',
+            discountAmount: body.discount ?? body.discount_amount ?? 0,
+            amountTendered: body.tendered ?? body.amount_tendered ?? body.cash_received,
+            gcashReference: body.reference || body.gcash_reference || null,
+            receiptNumber: body.receipt_number || body.receiptNumber || null,
+            utangCustomer: body.utang || null,
+            now: body.sold_at || body.occurred_at || body.created_at || new Date(),
+          }
+          const outcome = client?.isMysql10Table
+            ? await executeMysqlPosCheckout(client.pool, {
+                ...checkoutArgs,
+                syncStatus: client.defaultSyncStatus || 'pending',
+              })
+            : await executePosCheckout(client, checkoutArgs)
+          if (opCacheKey) {
+            if (completedOperations.size >= 1000) {
+              const firstKey = completedOperations.keys().next().value
+              if (firstKey !== undefined) completedOperations.delete(firstKey)
+            }
+            completedOperations.set(opCacheKey, { status: 'applied', applied_at: new Date().toISOString(), result: outcome })
+          }
+          return { data: outcome }
+        }
+
+        const deduped = writeQueue && opKey
+          ? await writeQueue.deduplicate(`sync:${storeId}:sale:${opKey}`, () => writeQueue.enqueue(`store:${storeId}`, runSale))
+          : { value: writeQueue ? await writeQueue.enqueue(`store:${storeId}`, runSale) : await runSale() }
+
+        readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'sale' }).catch(() => {})
+        return res.status(deduped.value?.data?.deduplicated ? 200 : 201).set('Cache-Control', 'no-store').json({ data: deduped.value.data })
+      } catch (error) {
+        if (['STOCK_VERSION_CONFLICT', 'STOCK_CONFLICT', 'PRICE_CONFLICT'].includes(error?.code)) {
+          return res.status(409).json({ error: { code: error.code, message: error.message } })
+        }
+        if (['PRODUCT_NOT_MATCHED', 'PRODUCT_UNAVAILABLE'].includes(error?.code)) {
+          return res.status(400).json({ error: { code: 'PRODUCT_NOT_MATCHED', message: error.message } })
+        }
+        if (['INVALID_PAYLOAD', 'INVALID_TENDER'].includes(error?.code)) {
+          return res.status(400).json({ error: { code: '22023', message: error.message } })
+        }
+        return next(error)
+      } finally {
+        clearSupabaseRequestContext(req)
+      }
+    },
+  )
+
+  // POST /stores/:storeId/gcash -> inserts into `gcash` and `sync` (idempotent on sync replay)
   router.post(
     '/stores/:storeId/gcash',
     authStack.requireSupabaseAuth,
@@ -590,8 +667,13 @@ export function createSyncRouter({
         const dbMobile = rawMobile ? toDbPhMobile(rawMobile) : null
         const nowIso = new Date().toISOString()
         const occurredAt = body.occurred_at || body.transactionAt || nowIso
+        const replayOpId = body.operation_id || body.operationId || body.client_tx_id || null
+        const isIdempotentReplay = Boolean(replayOpId || body.idempotent === true)
 
         const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
+        if (isIdempotentReplay && replayOpId && completedOperations.has(`${storeId}:gcash:${replayOpId}`)) {
+          return res.status(200).json({ data: completedOperations.get(`${storeId}:gcash:${replayOpId}`).result, deduplicated: true })
+        }
         if (client?.isMysql10Table) {
           const runMysql = () => recordMysqlGcash(client.pool, {
             storeId,
@@ -612,9 +694,24 @@ export function createSyncRouter({
             return res.status(201).json({ data: saved })
           } catch (mysqlErr) {
             if (mysqlErr?.code === 'ER_DUP_ENTRY' || mysqlErr?.code === '23505') {
+              if (isIdempotentReplay) {
+                return res.status(200).json({ data: { reference_number: ref, option: rawOption, customer_name: customerName, principal_amount: principal, service_fee: serviceFee }, deduplicated: true })
+              }
               return res.status(409).json({ message: 'Duplicate GCash reference number.' })
             }
             return res.status(503).json({ message: 'Could not save GCash transaction.' })
+          }
+        }
+
+        if (isIdempotentReplay) {
+          const existing = await client
+            .from('gcash')
+            .select('*')
+            .eq('reference_number', ref)
+            .limit(1)
+            .maybeSingle()
+          if (!existing?.error && existing?.data) {
+            return res.status(200).json({ data: sanitizeGcashRow(existing.data), deduplicated: true })
           }
         }
 
@@ -638,7 +735,15 @@ export function createSyncRouter({
           : await runInsert()
 
         if (error || !data) {
-          if (error?.code === '23505') return res.status(409).json({ message: 'Duplicate GCash reference number.' })
+          if (error?.code === '23505') {
+            if (isIdempotentReplay) {
+              const dupRow = await client.from('gcash').select('*').eq('reference_number', ref).limit(1).maybeSingle()
+              if (!dupRow?.error && dupRow?.data) {
+                return res.status(200).json({ data: sanitizeGcashRow(dupRow.data), deduplicated: true })
+              }
+            }
+            return res.status(409).json({ message: 'Duplicate GCash reference number.' })
+          }
           return res.status(503).json({ message: 'Could not save GCash transaction.' })
         }
         await client.from('sync').insert({
@@ -649,9 +754,13 @@ export function createSyncRouter({
           created_at: nowIso,
           synced_at: nowIso,
         })
+        const cleanData = sanitizeGcashRow(data)
+        if (replayOpId) {
+          completedOperations.set(`${storeId}:gcash:${replayOpId}`, { status: 'applied', result: cleanData })
+        }
         readCache?.invalidatePrefix(`store:${storeId}:`)
         await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'gcash' }).catch(() => {})
-        return res.status(201).json({ data: sanitizeGcashRow(data) })
+        return res.status(201).json({ data: cleanData })
       } catch (error) {
         return next(error)
       } finally {
@@ -660,7 +769,7 @@ export function createSyncRouter({
     },
   )
 
-  // POST /stores/:storeId/eload -> inserts into `eload` and `sync`
+  // POST /stores/:storeId/eload -> inserts into `eload` and `sync` (idempotent on sync replay)
   router.post(
     '/stores/:storeId/eload',
     authStack.requireSupabaseAuth,
@@ -677,6 +786,10 @@ export function createSyncRouter({
           return res.status(400).json({ message: 'Valid Philippine mobile number and load_amount are required.' })
         }
         const nowIso = new Date().toISOString()
+        const replayOpId = body.operation_id || body.operationId || body.client_tx_id || null
+        if (replayOpId && completedOperations.has(`${storeId}:eload:${replayOpId}`)) {
+          return res.status(200).json({ data: completedOperations.get(`${storeId}:eload:${replayOpId}`).result, deduplicated: true })
+        }
         const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
         if (client?.isMysql10Table) {
           const runMysql = () => recordMysqlEload(client.pool, {
@@ -693,6 +806,7 @@ export function createSyncRouter({
           const saved = writeQueue
             ? await writeQueue.enqueue(`store:${storeId}`, runMysql)
             : await runMysql()
+          if (replayOpId) completedOperations.set(`${storeId}:eload:${replayOpId}`, { status: 'applied', result: saved })
           readCache?.invalidatePrefix(`store:${storeId}:`)
           return res.status(201).json({ data: saved })
         }
@@ -727,9 +841,83 @@ export function createSyncRouter({
           created_at: nowIso,
           synced_at: nowIso,
         })
+        const cleanData = sanitizeEloadRow(data)
+        if (replayOpId) completedOperations.set(`${storeId}:eload:${replayOpId}`, { status: 'applied', result: cleanData })
         readCache?.invalidatePrefix(`store:${storeId}:`)
         await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'eload' }).catch(() => {})
-        return res.status(201).json({ data: sanitizeEloadRow(data) })
+        return res.status(201).json({ data: cleanData })
+      } catch (error) {
+        return next(error)
+      } finally {
+        clearSupabaseRequestContext(req)
+      }
+    },
+  )
+
+  // POST /stores/:storeId/utang -> idempotent utang record creation/replay
+  router.post(
+    '/stores/:storeId/utang',
+    authStack.requireSupabaseAuth,
+    authStack.requireStorePermission(store, 'sales.create'),
+    async (req, res, next) => {
+      try {
+        const storeId = req.storeAuthorization.storeId
+        const body = req.body || {}
+        const opKey = body.operation_id || body.operationId || body.client_tx_id || null
+        if (opKey && completedOperations.has(`${storeId}:utang:${opKey}`)) {
+          return res.status(200).json({ data: completedOperations.get(`${storeId}:utang:${opKey}`).result, deduplicated: true })
+        }
+        const saleId = body.sale_id ?? body.saleId ?? null
+        const customerName = String(body.customer_name || body.customerName || 'Customer').trim().slice(0, 120)
+        const principalAmount = Number(body.principal_amount ?? body.amount ?? 0)
+        const paidAmount = Number(body.paid_amount ?? 0)
+        if (!customerName || !Number.isFinite(principalAmount) || principalAmount < 0 || !isSupportedEntityId(saleId)) {
+          return res.status(400).json({ message: 'Valid sale_id, customer_name, and principal_amount are required.' })
+        }
+        const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
+        const existing = await client.from('utang').select('*').eq('sale_id', dbId(saleId)).limit(1).maybeSingle()
+        if (!existing?.error && existing?.data) {
+          return res.status(200).json({ data: sanitizeUtangRow(existing.data), deduplicated: true })
+        }
+        const nowIso = new Date().toISOString()
+        const { data, error } = await client
+          .from('utang')
+          .insert({
+            sale_id: dbId(saleId),
+            customer_name: customerName,
+            contact_number: toDbPhMobile(body.contact_number ?? body.contactNumber),
+            address: String(body.address || '').trim().slice(0, 300),
+            credit_limit: body.credit_limit != null ? Number(body.credit_limit) : null,
+            principal_amount: principalAmount,
+            paid_amount: Math.max(0, paidAmount),
+            payment_amount: Math.max(0, paidAmount),
+            payment_method: paidAmount > 0 ? (body.payment_method || 'cash') : null,
+            reference_number: body.reference_number || null,
+            paid_at: paidAmount > 0 ? nowIso : null,
+            status: principalAmount <= 0 ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid',
+            due_date: body.due_date || null,
+            notes: body.notes ? String(body.notes).slice(0, 300) : null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          })
+          .select('*')
+          .single()
+        if (error || !data) {
+          return res.status(503).json({ message: 'Could not save utang record.' })
+        }
+        await client.from('sync').insert({
+          store_id: dbId(storeId),
+          pos_id: null,
+          entity_type: 'utang',
+          status: 'synced',
+          created_at: nowIso,
+          synced_at: nowIso,
+        }).catch(() => {})
+        const cleanData = sanitizeUtangRow(data)
+        if (opKey) completedOperations.set(`${storeId}:utang:${opKey}`, { status: 'applied', result: cleanData })
+        readCache?.invalidatePrefix(`store:${storeId}:`)
+        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'utang' }).catch(() => {})
+        return res.status(201).json({ data: cleanData })
       } catch (error) {
         return next(error)
       } finally {
