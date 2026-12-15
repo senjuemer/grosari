@@ -119,7 +119,7 @@ describe('cloudLedgers 10-table persistence, phone conversion & offline flush', 
       allowHosted: true,
     })
     expect(eload.syncStatus).toBe('SYNCED')
-    expect(client.tables.eload[0].mobile_number).toBe(639991112222)
+    expect(client.tables.eload[0].mobile_number).toBe('639991112222')
 
     await expect(saveStoreExpense({ user: cashierUser, description: 'Ice', amountCentavos: 10000, client, allowHosted: true }))
       .rejects.toThrow(/Only a Store Owner/i)
@@ -128,7 +128,7 @@ describe('cloudLedgers 10-table persistence, phone conversion & offline flush', 
     expect(expense.syncStatus).toBe('LOCAL_ONLY')
 
     const mergedCustomers = await loadMergedLedgerRecords({ user: ownerUser, type: 'customer', client, allowHosted: true })
-    expect(mergedCustomers.some((c) => c.name === 'Maria Santos' && c.contact === '+639171234567' && c.source === 'cloud')).toBe(true)
+    expect(mergedCustomers.some((c) => c.name === 'Maria Santos' && c.contact === '639171234567' && c.source === 'cloud')).toBe(true)
   })
 
   it('queues offline GCash and E-Load writes cleanly and flushes them to 10 tables when online', async () => {
@@ -170,13 +170,13 @@ describe('cloudLedgers 10-table persistence, phone conversion & offline flush', 
     const flushed = await flushPendingLedgerRecords({ user: ownerUser, client, allowHosted: true })
     expect(flushed.synced).toBe(2)
     expect(client.tables.eload).toHaveLength(1)
-    expect(client.tables.eload[0].mobile_number).toBe(639170001111)
+    expect(client.tables.eload[0].mobile_number).toBe('09170001111')
     expect(client.tables.gcash).toHaveLength(1)
-    expect(client.tables.gcash[0].mobile_number).toBe(639171234567)
+    expect(client.tables.gcash[0].mobile_number).toBe('639171234567')
 
     const loadedGcash = await loadMergedLedgerRecords({ user: cashierUser, type: 'gcash', client, allowHosted: true })
     expect(loadedGcash).toHaveLength(1)
-    expect(loadedGcash[0]).toMatchObject({ reference: 'REF-1', phone: '+639171234567', source: 'cloud' })
+    expect(loadedGcash[0]).toMatchObject({ reference: 'REF-1', phone: '639171234567', source: 'cloud' })
 
     Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => origOnLine })
   })
@@ -226,8 +226,8 @@ describe('cloudLedgers 10-table persistence, phone conversion & offline flush', 
     const cashierGcash = await loadMergedLedgerRecords({ user: cashierUser, type: 'gcash', client, allowHosted: true })
     const cashierEload = await loadMergedLedgerRecords({ user: cashierUser, type: 'eload', client, allowHosted: true })
     expect(cashierGcash).toHaveLength(1)
-    expect(cashierGcash[0]).toMatchObject({ reference: 'C1-REF', amountCentavos: 50000, phone: '+639171234567', source: 'cloud' })
+    expect(cashierGcash[0]).toMatchObject({ reference: 'C1-REF', amountCentavos: 50000, phone: '09171234567', source: 'cloud' })
     expect(cashierEload).toHaveLength(1)
-    expect(cashierEload[0]).toMatchObject({ reference: 'EL-C1', amountCentavos: 10000, name: '+639170001111', source: 'cloud' })
+    expect(cashierEload[0]).toMatchObject({ reference: 'EL-C1', amountCentavos: 10000, name: '09170001111', source: 'cloud' })
   })
 })

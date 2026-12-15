@@ -68,7 +68,6 @@ function groupSalesIntoReceipts(salesRows = [], storeId, staffNameMap = new Map(
         amountReceivedCentavos: toCentavosSafe(row.amount_tendered),
         changeCentavos: toCentavosSafe(row.change_amount),
         paymentMethod: row.payment_method || 'cash',
-        gcashReference: row.gcash_reference || '',
         status: row.status || 'completed',
         createdAt: row.created_at || new Date().toISOString(),
         syncStatus: 'SYNCED',

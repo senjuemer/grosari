@@ -189,7 +189,6 @@ export function dbId(value) {
 export function sanitizeUserRow(row) {
   if (!row || typeof row !== 'object') return null
   const {
-    pin_hash_hex: _ignoredPin,
     password_hash: _ignoredPassword,
     security_answer_hash: _ignoredSecurityAnswer,
     ...rest
@@ -565,7 +564,6 @@ export async function executePosCheckout(client, {
         amount_tendered: tendered,
         change_amount: changeAmount,
         payment_method: cleanMethod,
-        gcash_reference: cleanMethod === 'gcash' ? (gcashReference || null) : null,
         status: 'completed',
         created_at: nowIso,
       })

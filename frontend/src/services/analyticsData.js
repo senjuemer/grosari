@@ -312,8 +312,8 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
       ? 'product_id,store_id,category,sku,name,description,unit_code,unit_label,conversion_factor,purchase_cost,selling_price,barcode,is_default,image_path,supplier,expiration_date,created_at,updated_at'
       : 'product_id,store_id,category,sku,name,description,unit_code,unit_label,conversion_factor,selling_price,barcode,is_default,image_path,supplier,expiration_date,created_at,updated_at'
     const saleCols = isOwner
-      ? 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,base_unit_cost_snapshot,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,gcash_reference,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
-      : 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,gcash_reference,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
+      ? 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,base_unit_cost_snapshot,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
+      : 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
     const eloadCols = isOwner
       ? 'eload_id,network,mobile_number,promo_name,load_amount,cost,service_fee,reference_number,created_at'
       : 'eload_id,network,mobile_number,promo_name,load_amount,service_fee,reference_number,created_at'
@@ -330,7 +330,7 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
       safeCloudQuery(() =>
         activeClient
           .from('store')
-          .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,gcash_account_name,gcash_qr_path,timezone,currency,created_at,updated_at')
+          .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,timezone,currency,created_at,updated_at')
           .eq('store_id', sid)
           .limit(1),
       ),
@@ -465,7 +465,6 @@ export async function loadStoreAnalyticsDataset({ user, client = supabase, force
         amountReceivedCentavos: toCentavosSafe(row.amount_tendered),
         changeCentavos: toCentavosSafe(row.change_amount),
         paymentMethod: row.payment_method || 'cash',
-        gcashReference: row.gcash_reference || '',
         syncStatus: 'SYNCED',
         source: 'cloud',
         items: [item],

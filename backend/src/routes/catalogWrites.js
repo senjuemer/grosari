@@ -3,7 +3,7 @@ import { storeIdSourceFromPaths } from '../storeAuthorization.js'
 import { getSupabaseRequestContext, clearSupabaseRequestContext } from '../supabaseRequestContext.js'
 import { createResourceWriteQueue } from '../utils/storeWriteQueue.js'
 import { isSupportedEntityId } from '../supabaseClient.js'
-import { toDbPhMobile } from '../utils/phMobile.js'
+import { validatePhMobileInput } from '../utils/phMobile.js'
 import {
   hashPasswordScrypt,
   isValidPassword,
@@ -14,7 +14,6 @@ import {
   buildStorageObjectPath,
   createSignedStorageUrl,
   dbId,
-  GCASH_QR_BUCKET,
   normalizeProductUnit,
   removeFromStorageBucket,
   sanitizeProductRow,
@@ -567,16 +566,14 @@ export function createCatalogWrites({
           if (body.address !== undefined) patch.address = String(body.address || '').trim().slice(0, 500)
           if (body.contact_number !== undefined || body.contact !== undefined) {
             const rawContact = body.contact_number ?? body.contact
-            patch.contact_number = rawContact ? toDbPhMobile(rawContact) : null
+            const contactCheck = validatePhMobileInput(rawContact, { required: false })
+            if (!contactCheck.valid) {
+              return { error: { code: 'INVALID_CONTACT_NUMBER', status: 400, message: contactCheck.error } }
+            }
+            patch.contact_number = contactCheck.value
           }
           if (body.receipt_message !== undefined || body.receiptMessage !== undefined) {
             patch.receipt_message = String((body.receipt_message ?? body.receiptMessage) || 'Maraming salamat po!').trim().slice(0, 300)
-          }
-          if (body.gcash_account_name !== undefined || body.gcashAccountName !== undefined) {
-            patch.gcash_account_name = body.gcash_account_name ?? body.gcashAccountName
-          }
-          if (body.gcash_qr_path !== undefined || body.gcashQrPath !== undefined) {
-            patch.gcash_qr_path = body.gcash_qr_path ?? body.gcashQrPath
           }
           if (body.timezone !== undefined) patch.timezone = String(body.timezone).trim().slice(0, 40)
           if (body.currency !== undefined) patch.currency = String(body.currency).trim().slice(0, 3)
@@ -592,103 +589,14 @@ export function createCatalogWrites({
         })
 
         if (outcome.error) {
+          if (outcome.error.status === 400) {
+            return res.status(400).json({ error: outcome.error.code, message: outcome.error.message })
+          }
           return res.status(mapWriteError(outcome.error)).json({ message: 'Store profile could not be updated.' })
         }
         readCache?.invalidatePrefix(`store:${storeId}:`)
         await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'store' }).catch(() => {})
         return res.set('Cache-Control', 'no-store').json({ data: outcome.data })
-      } catch (error) {
-        return next(error)
-      } finally {
-        clearSupabaseRequestContext(req)
-      }
-    },
-  )
-
-  // POST /stores/:storeId/gcash-qr -> uploads to `store-gcash-qr` bucket and saves `store.gcash_qr_path`
-  router.post(
-    '/stores/:storeId/gcash-qr',
-    authStack.requireSupabaseAuth,
-    authStack.requireStorePermission(store, 'settings.manage'),
-    async (req, res, next) => {
-      try {
-        const { accountName, imageDataUrl, qrPath, previousQrPath } = req.body || {}
-        const cleanAccount = String(accountName || '').trim().slice(0, 120)
-        if (!cleanAccount) {
-          return res.status(400).json({ message: 'GCash Account Name is required.' })
-        }
-        const storeId = req.storeAuthorization.storeId
-        const sid = dbId(storeId)
-        const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
-
-        let nextPath = qrPath || previousQrPath || null
-        if (imageDataUrl) {
-          const parsed = parseImageDataUrl(imageDataUrl)
-          if (!parsed) return res.status(400).json({ message: 'Invalid GCash QR image format.' })
-          nextPath = buildStorageObjectPath('gcash-qr/qr', storeId, parsed.ext)
-          await uploadToStorageBucket(client, {
-            bucket: GCASH_QR_BUCKET,
-            path: nextPath,
-            buffer: parsed.buffer,
-            contentType: parsed.contentType,
-          })
-        }
-
-        const { data, error } = await client
-          .from('store')
-          .update({
-            gcash_account_name: cleanAccount,
-            gcash_qr_path: nextPath,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('store_id', sid)
-          .select('*')
-          .single()
-
-        if (error || !data) {
-          if (imageDataUrl && nextPath) await removeFromStorageBucket(client, { bucket: GCASH_QR_BUCKET, path: nextPath })
-          return res.status(503).json({ message: 'Could not save GCash QR settings.' })
-        }
-        if (imageDataUrl && previousQrPath && previousQrPath !== nextPath) {
-          await removeFromStorageBucket(client, { bucket: GCASH_QR_BUCKET, path: previousQrPath })
-        }
-        readCache?.invalidatePrefix(`store:${storeId}:`)
-        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'store' }).catch(() => {})
-        return res.set('Cache-Control', 'no-store').json({ data: sanitizeStoreRow(data) })
-      } catch (error) {
-        return next(error)
-      } finally {
-        clearSupabaseRequestContext(req)
-      }
-    },
-  )
-
-  // DELETE /stores/:storeId/gcash-qr -> removes from `store-gcash-qr` bucket and clears `store.gcash_qr_path`
-  router.delete(
-    '/stores/:storeId/gcash-qr',
-    authStack.requireSupabaseAuth,
-    authStack.requireStorePermission(store, 'settings.manage'),
-    async (req, res, next) => {
-      try {
-        const storeId = req.storeAuthorization.storeId
-        const sid = dbId(storeId)
-        const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
-
-        const existing = await client.from('store').select('gcash_qr_path').eq('store_id', sid).maybeSingle()
-        const pathToRemove = req.body?.qrPath || existing?.data?.gcash_qr_path || null
-        if (pathToRemove) {
-          await removeFromStorageBucket(client, { bucket: GCASH_QR_BUCKET, path: pathToRemove })
-        }
-        const { data, error } = await client
-          .from('store')
-          .update({ gcash_qr_path: null, updated_at: new Date().toISOString() })
-          .eq('store_id', sid)
-          .select('*')
-          .single()
-        if (error || !data) return res.status(503).json({ message: 'Could not remove GCash QR.' })
-        readCache?.invalidatePrefix(`store:${storeId}:`)
-        await dualDbSync?.mirrorStoreActivity({ storeId, entityType: 'store' }).catch(() => {})
-        return res.set('Cache-Control', 'no-store').json({ data: sanitizeStoreRow(data) })
       } catch (error) {
         return next(error)
       } finally {
@@ -916,7 +824,6 @@ export function createCatalogWrites({
             role: 'cashier',
             status: 'active',
             password_hash: passwordHash,
-            pin_hash_hex: null,
             created_at: nowIso,
             updated_at: nowIso,
           })

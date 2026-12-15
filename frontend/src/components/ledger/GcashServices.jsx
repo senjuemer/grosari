@@ -4,6 +4,7 @@ import PageHeader from '../common/PageHeader'
 import GcashReceiptScanner from './GcashReceiptScanner'
 import { useAuth } from '../../context/AuthContext'
 import { formatPeso, pesosToCentavos } from '../../utils/currency'
+import { getPhMobileMaxLength, sanitizePhMobileInput, validatePhMobileInput } from '../../utils/phMobile'
 import { AMOUNT_UNVERIFIED_MESSAGE, parseStrictPesoToken } from '../../utils/gcashReceipt'
 import { saveGcashService } from '../../services/gcash'
 import { computeGcashSummary, invalidateAnalyticsCache, resolveDateRange } from '../../services/analyticsData'
@@ -35,6 +36,7 @@ export default function GcashServices() {
   const [scannerOpen, setScannerOpen] = useState(false)
   const [uncertainFields, setUncertainFields] = useState([])
   const [error, setError] = useState('')
+  const [phoneError, setPhoneError] = useState('')
   const [message, setMessage] = useState('')
   const [noticeTone, setNoticeTone] = useState('info') // info | warning
   const [saving, setSaving] = useState(false)
@@ -88,7 +90,7 @@ export default function GcashServices() {
     setForm((current) => ({
       ...current,
       name: receipt.name ?? current.name,
-      phone: receipt.phone ?? current.phone,
+      phone: receipt.phone ? sanitizePhMobileInput(receipt.phone).value : current.phone,
       amount: amountNeedsReview ? '' : (receipt.amount ?? current.amount),
       reference: receipt.reference ?? current.reference,
       transactionAt: receipt.transactionAt || '',
@@ -138,6 +140,14 @@ export default function GcashServices() {
       return
     }
 
+    const phoneCheck = validatePhMobileInput(form.phone, { required: false })
+    if (!phoneCheck.valid) {
+      setPhoneError(phoneCheck.error)
+      setError(phoneCheck.error)
+      return
+    }
+    setPhoneError('')
+
     let amountCentavos
     let serviceFeeCentavos = 0
     try {
@@ -157,7 +167,7 @@ export default function GcashServices() {
         user,
         kind: mode,
         name: form.name,
-        phone: form.phone,
+        phone: phoneCheck.value || '',
         amountCentavos,
         serviceFeeCentavos,
         reference: form.reference,
@@ -307,7 +317,20 @@ export default function GcashServices() {
               <input value={form.name} onChange={(event) => updateForm('name', event.target.value)} placeholder="Masked name (e.g. MA**A CR*****A M.)" className={fieldClass('name')} />
             </Field>
             <Field label="Mobile number">
-              <input type="tel" value={form.phone} onChange={(event) => updateForm('phone', event.target.value)} placeholder="+63 9xx xxx xxxx" />
+              <input
+                type="tel"
+                inputMode="numeric"
+                maxLength={getPhMobileMaxLength(form.phone)}
+                value={form.phone}
+                onChange={(event) => {
+                  const s = sanitizePhMobileInput(event.target.value)
+                  setPhoneError(s.error || '')
+                  updateForm('phone', s.value)
+                }}
+                placeholder="09171234567 or 639171234567"
+                className={phoneError ? 'border-rose-400 focus:border-rose-500' : ''}
+              />
+              {phoneError && <span role="alert" className="mt-1 block text-xs font-semibold text-rose-600">{phoneError}</span>}
             </Field>
             <Field label="Principal amount (₱)" required uncertain={uncertainFields.includes('amount')}>
               <input type="number" inputMode="decimal" min="0.01" step="0.01" required value={form.amount} onChange={(event) => updateForm('amount', event.target.value)} placeholder="0.00" className={fieldClass('amount')} />

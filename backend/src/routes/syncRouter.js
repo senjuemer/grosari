@@ -5,7 +5,7 @@ import { storeIdSourceFromPaths } from '../storeAuthorization.js'
 import { getSupabaseRequestContext, clearSupabaseRequestContext } from '../supabaseRequestContext.js'
 import { createResourceWriteQueue } from '../utils/storeWriteQueue.js'
 import { isSupportedEntityId } from '../supabaseClient.js'
-import { toDbPhMobile } from '../utils/phMobile.js'
+import { validatePhMobileInput } from '../utils/phMobile.js'
 import {
   attachProductImageUrls,
   dbId,
@@ -406,7 +406,6 @@ export function createSyncRouter({
               discountType: payload.discount_type || payload.discountType || 'fixed',
               discountAmount: payload.discount ?? payload.discount_amount ?? 0,
               amountTendered: payload.tendered ?? payload.amount_tendered,
-              gcashReference: payload.reference || payload.gcash_reference || null,
               receiptNumber: payload.receipt_number || payload.receiptNumber || null,
               utangCustomer: payload.utang || null,
               allowNegativeStockOnSync: true,
@@ -519,8 +518,8 @@ export function createSyncRouter({
             )
           } else if (section === 'transactions') {
             const saleCols = role === 'owner'
-              ? 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,base_unit_cost_snapshot,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,gcash_reference,status,created_at,pos!inner(store_id,user_id)'
-              : 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,gcash_reference,status,created_at,pos!inner(store_id,user_id)'
+              ? 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,base_unit_cost_snapshot,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,status,created_at,pos!inner(store_id,user_id)'
+              : 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,status,created_at,pos!inner(store_id,user_id)'
             let q = client.from('sales').select(saleCols).eq('pos.store_id', sid)
             if (role === 'cashier') q = q.eq('pos.user_id', uid)
             const salesRes = await q.order('sale_id').range(offset, offset + pageSize - 1)
@@ -599,7 +598,6 @@ export function createSyncRouter({
             discountType: body.discount_type || body.discountType || 'fixed',
             discountAmount: body.discount ?? body.discount_amount ?? 0,
             amountTendered: body.tendered ?? body.amount_tendered ?? body.cash_received,
-            gcashReference: body.reference || body.gcash_reference || null,
             receiptNumber: body.receipt_number || body.receiptNumber || null,
             utangCustomer: body.utang || null,
             now: body.sold_at || body.occurred_at || body.created_at || new Date(),
@@ -665,7 +663,11 @@ export function createSyncRouter({
           return res.status(400).json({ message: 'Invalid GCash payload.' })
         }
         const rawMobile = body.mobile_number ?? body.mobileNumber ?? body.phone ?? ''
-        const dbMobile = rawMobile ? toDbPhMobile(rawMobile) : null
+        const mobileCheck = validatePhMobileInput(rawMobile, { required: false })
+        if (!mobileCheck.valid) {
+          return res.status(400).json({ error: 'INVALID_MOBILE_NUMBER', message: mobileCheck.error })
+        }
+        const dbMobile = mobileCheck.value
         const nowIso = new Date().toISOString()
         const occurredAt = body.occurred_at || body.transactionAt || nowIso
         const replayOpId = body.operation_id || body.operationId || body.client_tx_id || null
@@ -779,12 +781,17 @@ export function createSyncRouter({
       try {
         const storeId = req.storeAuthorization.storeId
         const body = req.body || {}
-        const dbMobile = toDbPhMobile(body.mobile_number ?? body.mobileNumber)
+        const rawEloadMobile = body.mobile_number ?? body.mobileNumber
+        const mobileCheck = validatePhMobileInput(rawEloadMobile, { required: true })
         const loadAmount = Number(body.load_amount ?? body.amount ?? 0)
         const cost = Number(body.cost ?? loadAmount)
         const serviceFee = Number(body.service_fee ?? body.serviceFee ?? 0)
-        if (!dbMobile || !Number.isFinite(loadAmount) || loadAmount <= 0) {
-          return res.status(400).json({ message: 'Valid Philippine mobile number and load_amount are required.' })
+        if (!mobileCheck.valid) {
+          return res.status(400).json({ error: 'INVALID_MOBILE_NUMBER', message: mobileCheck.error })
+        }
+        const dbMobile = mobileCheck.value
+        if (!Number.isFinite(loadAmount) || loadAmount <= 0) {
+          return res.status(400).json({ message: 'Valid load_amount is required.' })
         }
         const nowIso = new Date().toISOString()
         const replayOpId = body.operation_id || body.operationId || body.client_tx_id || null
@@ -880,13 +887,17 @@ export function createSyncRouter({
         if (!existing?.error && existing?.data) {
           return res.status(200).json({ data: sanitizeUtangRow(existing.data), deduplicated: true })
         }
+        const contactCheck = validatePhMobileInput(body.contact_number ?? body.contactNumber, { required: false })
+        if (!contactCheck.valid) {
+          return res.status(400).json({ error: 'INVALID_CONTACT_NUMBER', message: contactCheck.error })
+        }
         const nowIso = new Date().toISOString()
         const { data, error } = await client
           .from('utang')
           .insert({
             sale_id: dbId(saleId),
             customer_name: customerName,
-            contact_number: toDbPhMobile(body.contact_number ?? body.contactNumber),
+            contact_number: contactCheck.value,
             address: String(body.address || '').trim().slice(0, 300),
             credit_limit: body.credit_limit != null ? Number(body.credit_limit) : null,
             principal_amount: principalAmount,

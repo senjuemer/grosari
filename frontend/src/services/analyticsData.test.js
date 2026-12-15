@@ -351,7 +351,7 @@ describe('analyticsData consistency and permissions', () => {
     try {
       const cashierDataset = await loadStoreAnalyticsDataset({ user: cashier, client: mockClient, forceRefresh: true })
       expect(cashierDataset.gcash).toHaveLength(2)
-      expect(cashierDataset.gcash[0].phone).toBe('+639171234567')
+      expect(cashierDataset.gcash[0].phone).toBe('639171234567')
       expect(cashierDataset.eload).toHaveLength(2)
       expect(cashierDataset.eload[0]).not.toHaveProperty('costCentavos')
 

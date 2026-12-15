@@ -9,6 +9,7 @@ import {
   upsertMysqlRows,
 } from '../mysql10TableService.js'
 import { TEN_TABLES } from '../supabase10TableService.js'
+import { toDbPhMobile } from '../utils/phMobile.js'
 
 export const FK_SYNC_ORDER = Object.freeze([
   'users',
@@ -59,10 +60,7 @@ export function coerceSupabaseColumnValue(table, col, val) {
     return dbId(val)
   }
   if (col === 'mobile_number' || col === 'contact_number') {
-    const digits = String(val).replace(/\D/g, '')
-    if (!digits) return null
-    const num = Number(digits)
-    return Number.isSafeInteger(num) ? num : val
+    return toDbPhMobile(val)
   }
   if (NUMERIC_COLS.has(col)) {
     const num = Number(val)

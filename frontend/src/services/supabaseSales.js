@@ -148,7 +148,6 @@ export async function completeSupabaseSale({
         amount_tendered: tendered,
         change_amount: changeAmount,
         payment_method: payment.method,
-        gcash_reference: payment.method === 'gcash' ? (payment.reference?.trim() || null) : null,
         status: 'completed',
         created_at: nowIso,
       })

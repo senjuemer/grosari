@@ -3,6 +3,7 @@ import { Building2, LoaderCircle, LogOut, MapPin, Phone, RefreshCw, Store } from
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { formatFullName } from '../utils/name'
+import { getPhMobileMaxLength, sanitizePhMobileInput, validatePhMobileInput } from '../utils/phMobile'
 import { BUSINESS_TYPES, createBusiness, getBusinessRecovery, getFirstBusinessRequest } from '../services/businessCreation'
 import { useAccountState } from '../hooks/useAccountState'
 
@@ -11,6 +12,7 @@ export default function Onboarding() {
   const navigate = useNavigate()
   const [form, setForm] = useAccountState({ name: '', type: BUSINESS_TYPES[0], address: '', contact: '' }, user)
   const [error, setError] = useAccountState('', user)
+  const [contactError, setContactError] = useAccountState('', user)
   const [submitting, setSubmitting] = useAccountState(false, user)
   const [recovery, setRecovery] = useAccountState(null, user)
   const [approvedRequest, setApprovedRequest] = useAccountState(null, user)
@@ -101,11 +103,18 @@ export default function Onboarding() {
     event.preventDefault()
     if (inFlight.current || !isApproved) return
     if (!form.name.trim()) return
+    const contactCheck = validatePhMobileInput(form.contact, { required: false })
+    if (!contactCheck.valid) {
+      setContactError(contactCheck.error)
+      setError(contactCheck.error)
+      return
+    }
+    setContactError('')
     inFlight.current = true
     setError('')
     setSubmitting(true)
     try {
-      const result = await createBusiness({ ...form, ...(recovery ? { requestId: recovery.requestId } : {}) }, { user, approvedRequest })
+      const result = await createBusiness({ ...form, contact: contactCheck.value || '', ...(recovery ? { requestId: recovery.requestId } : {}) }, { user, approvedRequest })
       setApprovalStatus('created')
       const refreshed = await refreshSession()
       if (refreshed?.storeId !== result.storeId || refreshed.storeRole !== 'owner') throw new Error('Your business was saved. Retry to verify your Owner membership before continuing.')
@@ -133,7 +142,7 @@ export default function Onboarding() {
         <fieldset disabled={submitting || !isApproved || Boolean(recovery)} className="space-y-5 disabled:opacity-60">
         <label className="block"><span className="mb-2 block text-sm font-semibold text-slate-700">Business name</span><span className="relative block"><Building2 size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"/><input required={isApproved} maxLength={160} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className="min-h-12 w-full rounded-xl border border-slate-200 pl-11 pr-4 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 disabled:cursor-not-allowed disabled:bg-slate-50" placeholder="e.g. Nena's Sari-Sari Store"/></span></label>
         <label className="block"><span className="mb-2 block text-sm font-semibold text-slate-700">Business type</span><select value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })} className="min-h-12 w-full rounded-xl border border-slate-200 px-4 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 disabled:cursor-not-allowed disabled:bg-slate-50">{BUSINESS_TYPES.map((type) => <option key={type}>{type}</option>)}</select></label>
-        <div className="grid gap-5 sm:grid-cols-2"><label className="block"><span className="mb-2 block text-sm font-semibold text-slate-700">Address <span className="font-normal text-slate-400">(optional)</span></span><span className="relative block"><MapPin size={18} className="absolute left-3.5 top-3.5 text-slate-400"/><textarea maxLength={500} value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} className="min-h-24 w-full resize-y rounded-xl border border-slate-200 py-3 pl-11 pr-4 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 disabled:cursor-not-allowed disabled:bg-slate-50"/></span></label><label className="block"><span className="mb-2 block text-sm font-semibold text-slate-700">Contact number <span className="font-normal text-slate-400">(optional)</span></span><span className="relative block"><Phone size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"/><input maxLength={80} value={form.contact} onChange={(event) => setForm({ ...form, contact: event.target.value })} className="min-h-12 w-full rounded-xl border border-slate-200 pl-11 pr-4 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 disabled:cursor-not-allowed disabled:bg-slate-50"/></span></label></div>
+        <div className="grid gap-5 sm:grid-cols-2"><label className="block"><span className="mb-2 block text-sm font-semibold text-slate-700">Address <span className="font-normal text-slate-400">(optional)</span></span><span className="relative block"><MapPin size={18} className="absolute left-3.5 top-3.5 text-slate-400"/><textarea maxLength={500} value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} className="min-h-24 w-full resize-y rounded-xl border border-slate-200 py-3 pl-11 pr-4 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 disabled:cursor-not-allowed disabled:bg-slate-50"/></span></label><label className="block"><span className="mb-2 block text-sm font-semibold text-slate-700">Contact number <span className="font-normal text-slate-400">(optional)</span></span><span className="relative block"><Phone size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"/><input type="tel" inputMode="numeric" maxLength={getPhMobileMaxLength(form.contact)} value={form.contact} onChange={(event) => { const s = sanitizePhMobileInput(event.target.value); setContactError(s.error || ''); setForm({ ...form, contact: s.value }) }} placeholder="09171234567 or 639171234567" className="min-h-12 w-full rounded-xl border border-slate-200 pl-11 pr-4 text-sm outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 disabled:cursor-not-allowed disabled:bg-slate-50"/></span>{contactError && <span role="alert" className="mt-1 block text-xs font-semibold text-rose-600">{contactError}</span>}</label></div>
         </fieldset>
         <div className="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600"><strong>Currency:</strong> PHP (Philippine peso)</div>
         <button type={isApproved ? 'submit' : 'button'} disabled={submitting || !isApproved} aria-disabled={submitting || !isApproved} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-sari-700 px-4 text-sm font-bold text-white hover:bg-sari-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500">{submitting && <LoaderCircle size={18} className="animate-spin"/>}{submitting ? 'Creating your business…' : 'Create business and continue'}</button>

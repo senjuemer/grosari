@@ -97,7 +97,7 @@ describe('storeProfile 10-table cloud sync, offline queue & cashier resolution',
     })
     expect(res.status).toBe('synced')
     expect(res.message).toBe('Changes saved successfully.')
-    expect(client.getCloudStore().contact_number).toBe(639171234567)
+    expect(client.getCloudStore().contact_number).toBe('09171234567')
 
     // 2. Cashier / Desktop device clears cache & fetches cloud profile (formats back to +639171234567)
     await db.storeProfiles.clear()
@@ -107,7 +107,7 @@ describe('storeProfile 10-table cloud sync, offline queue & cashier resolution',
       storeName: "Emer's Grocery",
       owner: 'Store Owner',
       address: 'San Roque, Northern Samar',
-      contact: '+639171234567',
+      contact: '09171234567',
       receiptMessage: 'Thank you for shopping with us!',
     })
 

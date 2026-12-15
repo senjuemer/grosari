@@ -328,7 +328,7 @@ export async function fetchAndCacheActorProfile({ user, client = supabase, allow
 async function queryCloudStoreRow({ storeId, client }) {
   const response = await client
     .from('store')
-    .select('store_id, user_id, store_name, owner_name, business_type, address, contact_number, receipt_message, gcash_account_name, gcash_qr_path, timezone, currency, updated_at')
+    .select('store_id, user_id, store_name, owner_name, business_type, address, contact_number, receipt_message, timezone, currency, updated_at')
     .eq('store_id', toDbId(storeId))
     .single()
 

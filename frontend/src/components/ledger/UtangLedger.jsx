@@ -23,6 +23,7 @@ import { usePOS } from '../../context/POSContext'
 import { useAuth } from '../../context/AuthContext'
 import { createSecureUuid } from '../../database/localScope'
 import { formatPeso, pesosToCentavos } from '../../utils/currency'
+import { getPhMobileMaxLength, sanitizePhMobileInput, validatePhMobileInput } from '../../utils/phMobile'
 import { findUnit, lineSubtotal } from '../../utils/units'
 import { defaultSellingUnit } from '../../services/catalogIdentity'
 import { loadMergedUtangRecords, saveStoreCustomer } from '../../services/cloudLedgers'
@@ -456,6 +457,11 @@ export default function UtangLedger() {
       setError('Customer name is required.')
       return
     }
+    const contactCheck = validatePhMobileInput(newCustomer.contact, { required: false })
+    if (!contactCheck.valid) {
+      setError(contactCheck.error)
+      return
+    }
     let creditLimitCentavos = null
     if (String(newCustomer.creditLimit || '').trim()) {
       try {
@@ -470,7 +476,7 @@ export default function UtangLedger() {
       const saved = await saveStoreCustomer({
         user,
         name: newCustomer.name,
-        contact: newCustomer.contact,
+        contact: contactCheck.value || '',
         address: newCustomer.address,
         creditLimitCentavos,
       })
@@ -966,13 +972,23 @@ export default function UtangLedger() {
                         onChange={(e) => setNewCustomer((c) => ({ ...c, name: e.target.value }))}
                         className="rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-sari-600"
                       />
-                      <input
-                        type="tel"
-                        placeholder="Mobile number (optional)"
-                        value={newCustomer.contact}
-                        onChange={(e) => setNewCustomer((c) => ({ ...c, contact: e.target.value }))}
-                        className="rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-sari-600"
-                      />
+                      <div className="min-w-0">
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          maxLength={getPhMobileMaxLength(newCustomer.contact)}
+                          placeholder="Mobile number (09... or 63..., optional)"
+                          value={newCustomer.contact}
+                          onChange={(e) => {
+                            const s = sanitizePhMobileInput(e.target.value)
+                            setNewCustomer((c) => ({ ...c, contact: s.value, contactError: s.error || '' }))
+                          }}
+                          className={`w-full rounded-xl border px-3 py-2.5 text-sm outline-none ${newCustomer.contactError ? 'border-rose-400 focus:border-rose-500' : 'border-slate-200 focus:border-sari-600'}`}
+                        />
+                        {newCustomer.contactError && (
+                          <p role="alert" className="mt-1 text-xs font-semibold text-rose-600">{newCustomer.contactError}</p>
+                        )}
+                      </div>
                       <input
                         placeholder="Address / Purok (optional)"
                         value={newCustomer.address}

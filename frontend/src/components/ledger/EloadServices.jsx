@@ -6,6 +6,7 @@ import { invalidateAnalyticsCache } from '../../services/analyticsData'
 import { loadMergedLedgerRecords, saveStoreEload } from '../../services/cloudLedgers'
 import { isHostedSyncEnabled } from '../../services/sync'
 import { formatPeso, pesosToCentavos } from '../../utils/currency'
+import { getPhMobileMaxLength, sanitizePhMobileInput, validatePhMobileInput } from '../../utils/phMobile'
 
 const NETWORKS = ['Globe', 'Smart', 'TNT', 'TM', 'DITO', 'Sun']
 
@@ -16,6 +17,7 @@ export default function EloadServices() {
   const [records, setRecords] = useState([])
   const [network, setNetwork] = useState('Globe')
   const [mobileNumber, setMobileNumber] = useState('')
+  const [mobileError, setMobileError] = useState('')
   const [promoName, setPromoName] = useState('')
   const [amount, setAmount] = useState('')
   const [cost, setCost] = useState('')
@@ -70,11 +72,14 @@ export default function EloadServices() {
     setError('')
     setMessage('')
 
-    const cleanMobile = mobileNumber.trim()
-    if (!cleanMobile) {
-      setError('Mobile number is required.')
+    const mobileCheck = validatePhMobileInput(mobileNumber, { required: true })
+    if (!mobileCheck.valid) {
+      setMobileError(mobileCheck.error)
+      setError(mobileCheck.error)
       return
     }
+    setMobileError('')
+    const cleanMobile = mobileCheck.value
     const amountCentavos = pesosToCentavos(amount)
     if (!Number.isSafeInteger(amountCentavos) || amountCentavos <= 0) {
       setError('Enter a valid load amount greater than zero.')
@@ -110,6 +115,7 @@ export default function EloadServices() {
       })
       invalidateAnalyticsCache()
       setMobileNumber('')
+      setMobileError('')
       setPromoName('')
       setAmount('')
       setCost('')
@@ -190,12 +196,19 @@ export default function EloadServices() {
               <span>Mobile Number <span className="text-rose-600">*</span></span>
               <input
                 type="tel"
+                inputMode="numeric"
                 required
+                maxLength={getPhMobileMaxLength(mobileNumber)}
                 value={mobileNumber}
-                onChange={(e) => setMobileNumber(e.target.value)}
-                placeholder="0917 123 4567"
-                className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-base font-normal outline-none focus:border-sari-600 sm:text-sm"
+                onChange={(e) => {
+                  const s = sanitizePhMobileInput(e.target.value)
+                  setMobileNumber(s.value)
+                  setMobileError(s.error || '')
+                }}
+                placeholder="09171234567 or 639171234567"
+                className={`mt-1.5 min-h-11 w-full rounded-xl border px-3.5 py-2.5 text-base font-normal outline-none sm:text-sm ${mobileError ? 'border-rose-400 focus:border-rose-500' : 'border-slate-200 focus:border-sari-600'}`}
               />
+              {mobileError && <span role="alert" className="mt-1 block text-xs font-semibold text-rose-600">{mobileError}</span>}
             </label>
 
             <label className="block text-sm font-bold text-slate-700">

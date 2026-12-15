@@ -82,13 +82,13 @@ export const TABLE_COLUMNS = Object.freeze({
   users: [
     'user_id', 'store_id', 'username', 'mobile_number',
     'first_name', 'last_name', 'profile_picture', 'role', 'status',
-    'pin_hash_hex', 'password_hash', 'security_question', 'security_answer_hash',
+    'password_hash', 'security_question', 'security_answer_hash',
     'created_at', 'updated_at',
   ],
   store: [
     'store_id', 'user_id', 'store_name', 'owner_name', 'business_type',
-    'address', 'contact_number', 'receipt_message', 'gcash_account_name',
-    'gcash_qr_path', 'timezone', 'currency', 'created_at', 'updated_at',
+    'address', 'contact_number', 'receipt_message',
+    'timezone', 'currency', 'created_at', 'updated_at',
   ],
   products: [
     'product_id', 'store_id', 'category', 'sku', 'name', 'description',
@@ -103,7 +103,7 @@ export const TABLE_COLUMNS = Object.freeze({
     'unit_label_snapshot', 'quantity', 'conversion_factor', 'base_quantity',
     'unit_price', 'base_unit_cost_snapshot', 'line_total', 'subtotal',
     'discount_type', 'discount_amount', 'total_amount', 'amount_tendered',
-    'change_amount', 'payment_method', 'gcash_reference', 'status', 'created_at',
+    'change_amount', 'payment_method', 'status', 'created_at',
   ],
   utang: [
     'utang_id', 'sale_id', 'customer_name', 'contact_number', 'address',
@@ -237,10 +237,7 @@ export function coerceMysqlColumnValue(table, col, val) {
     return dbId(val)
   }
   if (col === 'mobile_number' || col === 'contact_number') {
-    const digits = String(val).replace(/\D/g, '')
-    if (!digits) return null
-    const num = Number(digits)
-    return Number.isSafeInteger(num) ? num : val
+    return toDbPhMobile(val)
   }
   if (NUMERIC_COLS.has(col)) {
     const num = Number(val)
@@ -591,8 +588,8 @@ export async function executeMysqlPosCheckout(poolOrConn, {
           \`quantity\`, \`conversion_factor\`, \`base_quantity\`, \`unit_price\`,
           \`base_unit_cost_snapshot\`, \`line_total\`, \`subtotal\`, \`discount_type\`,
           \`discount_amount\`, \`total_amount\`, \`amount_tendered\`, \`change_amount\`,
-          \`payment_method\`, \`gcash_reference\`, \`status\`, \`created_at\`
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?)`,
+          \`payment_method\`, \`status\`, \`created_at\`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?)`,
         [
           posRow.pos_id,
           finalReceiptNumber,
@@ -611,7 +608,6 @@ export async function executeMysqlPosCheckout(poolOrConn, {
           tendered,
           changeAmount,
           cleanMethod,
-          cleanMethod === 'gcash' ? (gcashReference || null) : null,
           nowSql,
         ],
       )
@@ -635,7 +631,6 @@ export async function executeMysqlPosCheckout(poolOrConn, {
         amount_tendered: tendered,
         change_amount: changeAmount,
         payment_method: cleanMethod,
-        gcash_reference: cleanMethod === 'gcash' ? (gcashReference || null) : null,
         status: 'completed',
         created_at: nowIso,
       })
@@ -1363,7 +1358,6 @@ export async function flushPendingMysqlSyncToSupabase({
                 amount_tendered: Number(s.amount_tendered || 0),
                 change_amount: Number(s.change_amount || 0),
                 payment_method: s.payment_method,
-                gcash_reference: s.gcash_reference,
                 status: s.status || 'completed',
                 created_at: s.created_at ? new Date(s.created_at).toISOString() : nowIso,
               })

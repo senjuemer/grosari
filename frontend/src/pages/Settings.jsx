@@ -10,6 +10,7 @@ import { updateLocalOwnerProfile } from '../services/mobilePinAuth'
 import { extractProfileFields, saveStoreProfile, useStoreProfile } from '../services/storeProfile'
 import { getPrinterPaperWidthSetting, savePrinterPaperWidthSetting } from '../utils/storeSettings'
 import { buildFullName, formatFullName } from '../utils/name'
+import { getPhMobileMaxLength, sanitizePhMobileInput, validatePhMobileInput } from '../utils/phMobile'
 
 const sections = [
   { id: 'profile', label: 'Profile', icon: CircleUserRound },
@@ -35,6 +36,7 @@ function StoreSettings({ user, updateOfflineUserProfile }) {
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [contactError, setContactError] = useState('')
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
@@ -48,11 +50,21 @@ function StoreSettings({ user, updateOfflineUserProfile }) {
     setForm((current) => ({ ...current, [key]: value }))
   }
 
+  function updateContactField(rawValue) {
+    const sanitized = sanitizePhMobileInput(rawValue)
+    setDirty(true)
+    setNotice('')
+    setError('')
+    setContactError(sanitized.error || '')
+    setForm((current) => ({ ...current, contact: sanitized.value }))
+  }
+
   function cancelChanges() {
     setForm(createStoreForm(profile, user))
     setPaperWidth(getPrinterPaperWidthSetting(user))
     setDirty(false)
     setError('')
+    setContactError('')
     setNotice('')
   }
 
@@ -74,7 +86,14 @@ function StoreSettings({ user, updateOfflineUserProfile }) {
         setError('The owner’s first and last names must be 120 characters or fewer combined.')
         return
       }
-      const result = await saveStoreProfile({ user, values: { ...form, owner: ownerName } })
+      const contactCheck = validatePhMobileInput(form.contact, { required: false })
+      if (!contactCheck.valid) {
+        setContactError(contactCheck.error)
+        setError(contactCheck.error)
+        return
+      }
+      setContactError('')
+      const result = await saveStoreProfile({ user, values: { ...form, contact: contactCheck.value || '', owner: ownerName } })
       if (result.status === 'error' || result.status === 'conflict') {
         setError(result.message || 'Could not save store information.')
         return
@@ -112,7 +131,7 @@ function StoreSettings({ user, updateOfflineUserProfile }) {
     <div className="space-y-5">
       <header>
         <h2 className="text-xl font-black text-slate-900">Store</h2>
-        <p className="mt-1 text-sm leading-6 text-slate-500">Edit store details, the terminal receipt layout, and GCash payment information.</p>
+        <p className="mt-1 text-sm leading-6 text-slate-500">Edit store details and the terminal receipt layout.</p>
       </header>
 
       <form onSubmit={save} className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
@@ -127,7 +146,19 @@ function StoreSettings({ user, updateOfflineUserProfile }) {
             </p>
           )}
           <label className="text-sm font-bold text-slate-700 sm:col-span-2">Store address<textarea maxLength={500} rows={3} value={form.address} onChange={(event) => updateField('address', event.target.value)} className={`${fieldClass} py-3`} /></label>
-          <label className="text-sm font-bold text-slate-700">Contact number<input type="tel" inputMode="tel" maxLength={120} value={form.contact} onChange={(event) => updateField('contact', event.target.value)} className={fieldClass} /></label>
+          <label className="text-sm font-bold text-slate-700">
+            Contact number
+            <input
+              type="tel"
+              inputMode="numeric"
+              maxLength={getPhMobileMaxLength(form.contact)}
+              value={form.contact}
+              onChange={(event) => updateContactField(event.target.value)}
+              placeholder="09171234567 or 639171234567"
+              className={`${fieldClass} ${contactError ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-100' : ''}`}
+            />
+            {contactError && <span role="alert" className="mt-1 block text-xs font-semibold text-rose-600">{contactError}</span>}
+          </label>
         </div>
 
         <div className="mt-6 border-t border-slate-100 pt-5">

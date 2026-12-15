@@ -375,7 +375,6 @@ export async function createUtang({
         amount_tendered: tenderedPesos,
         change_amount: changePesos,
         payment_method: 'credit',
-        gcash_reference: cleanInitialCentavos > 0 && cleanMethod === 'gcash' ? cleanRef : null,
         status: 'completed',
         created_at: createdAt,
       })

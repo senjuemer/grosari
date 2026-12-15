@@ -6,9 +6,7 @@ import { isSupportedEntityId } from '../supabaseClient.js'
 import { createTtlCache } from '../utils/ttlCache.js'
 import {
   attachProductImageUrls,
-  createSignedStorageUrl,
   dbId,
-  GCASH_QR_BUCKET,
   resolveManilaDateBounds,
   sanitizeEloadRow,
   sanitizeGcashRow,
@@ -22,8 +20,8 @@ import {
 const OWNER_PRODUCT_FIELDS = 'product_id,store_id,category,sku,name,description,unit_code,unit_label,conversion_factor,purchase_cost,selling_price,barcode,is_default,image_path,supplier,expiration_date,created_at,updated_at'
 const CASHIER_PRODUCT_FIELDS = 'product_id,store_id,category,sku,name,description,unit_code,unit_label,conversion_factor,selling_price,barcode,is_default,image_path,supplier,expiration_date,created_at,updated_at'
 const INVENTORY_FIELDS = 'inventory_id,product_id,store_id,quantity,reorder_level,updated_at'
-const OWNER_SALE_FIELDS = 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,base_unit_cost_snapshot,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,gcash_reference,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
-const CASHIER_SALE_FIELDS = 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,gcash_reference,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
+const OWNER_SALE_FIELDS = 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,base_unit_cost_snapshot,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
+const CASHIER_SALE_FIELDS = 'sale_id,pos_id,receipt_number,product_name_snapshot,unit_label_snapshot,quantity,conversion_factor,base_quantity,unit_price,line_total,subtotal,discount_type,discount_amount,total_amount,amount_tendered,change_amount,payment_method,status,created_at,pos!inner(pos_id,store_id,user_id,product_id)'
 
 function parsePagination(query) {
   const { limit = '50', after } = query
@@ -84,7 +82,7 @@ export function createStoreReads({
       const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
       const { data, error } = await client
         .from('store')
-        .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,gcash_account_name,gcash_qr_path,timezone,currency,created_at,updated_at')
+        .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,timezone,currency,created_at,updated_at')
         .eq('store_id', dbId(storeId))
         .maybeSingle()
 
@@ -94,35 +92,6 @@ export function createStoreReads({
       const payload = { store: sanitizeStoreRow(data) }
       readCache?.set(cacheKey, payload)
       return res.json(payload)
-    } catch (error) {
-      return next(error)
-    } finally {
-      clearSupabaseRequestContext(req)
-    }
-  })
-
-  router.get('/stores/:storeId/gcash-qr', authStack.requireSupabaseAuth, authStack.requireStorePermission(store, 'catalog.read'), async (req, res, next) => {
-    try {
-      const { storeId } = req.storeAuthorization
-      const client = await clientFactory({ accessToken: getSupabaseRequestContext(req)?.accessToken })
-      const { data, error } = await client
-        .from('store')
-        .select('gcash_account_name,gcash_qr_path')
-        .eq('store_id', dbId(storeId))
-        .maybeSingle()
-
-      if (error || !data) {
-        return res.status(error ? 503 : 404).json({ message: 'GCash QR settings unavailable.' })
-      }
-      const qrPath = data.gcash_qr_path || null
-      const qrUrl = qrPath
-        ? await createSignedStorageUrl(client, { bucket: GCASH_QR_BUCKET, path: qrPath }).catch(() => null)
-        : null
-      return res.json({
-        accountName: data.gcash_account_name || '',
-        qrPath,
-        qrUrl,
-      })
     } catch (error) {
       return next(error)
     } finally {
@@ -495,7 +464,7 @@ export function createStoreReads({
       ] = await Promise.all([
         client
           .from('store')
-          .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,gcash_account_name,gcash_qr_path,timezone,currency,created_at,updated_at')
+          .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,timezone,currency,created_at,updated_at')
           .eq('store_id', sid)
           .maybeSingle(),
         client
@@ -560,16 +529,12 @@ export function createStoreReads({
       }
 
       const invByProductId = new Map(rawInventory.map((inv) => [String(inv.product_id), inv]))
-      const gcashQrUrl = storeRes.data.gcash_qr_path
-        ? await createSignedStorageUrl(client, { bucket: GCASH_QR_BUCKET, path: storeRes.data.gcash_qr_path }).catch(() => null)
-        : null
 
       const payload = {
         storeId: String(storeId),
         timezone: storeRes.data.timezone || 'Asia/Manila',
         syncedAt: new Date().toISOString(),
         store: sanitizeStoreRow(storeRes.data),
-        gcashQrUrl,
         users: (!usersRes?.error && Array.isArray(usersRes.data))
           ? usersRes.data.filter((row) => String(row.store_id) === String(storeId)).map(sanitizeUserRow)
           : [],

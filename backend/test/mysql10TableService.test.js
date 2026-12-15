@@ -155,7 +155,7 @@ function createInMemoryMysqlPool({
         utang_id: nextIds.utang++,
         sale_id: Number(sale_id),
         customer_name,
-        contact_number: contact_number == null ? null : Number(contact_number),
+        contact_number: contact_number == null ? null : String(contact_number),
         address,
         credit_limit,
         principal_amount: Number(principal_amount),
@@ -204,7 +204,7 @@ function createInMemoryMysqlPool({
         gcash_id: nextIds.gcash++,
         option,
         customer_name,
-        mobile_number: mobile_number == null ? null : Number(mobile_number),
+        mobile_number: mobile_number == null ? null : String(mobile_number),
         principal_amount: Number(principal_amount),
         service_fee: Number(service_fee),
         reference_number,
@@ -220,7 +220,7 @@ function createInMemoryMysqlPool({
       const row = {
         eload_id: nextIds.eload++,
         network,
-        mobile_number: Number(mobile_number),
+        mobile_number: String(mobile_number),
         promo_name,
         load_amount: Number(load_amount),
         cost: Number(cost),
@@ -510,8 +510,8 @@ test('recordMysqlGcash, recordMysqlEload, and recordMysqlUtangPayment convert +6
     items: [{ productId: 101, quantity: 2 }],
     utangCustomer: { customerName: 'Ate Maria', contactNumber: '+639171234567' },
   })
-  assert.equal(pool.db.utang[0].contact_number, 639171234567)
-  assert.equal(sale.utang.contact_number, '+639171234567')
+  assert.equal(pool.db.utang[0].contact_number, '639171234567')
+  assert.equal(sale.utang.contact_number, '639171234567')
 
   const paidUtang = await recordMysqlUtangPayment(pool, {
     storeId: 1,
@@ -531,9 +531,9 @@ test('recordMysqlGcash, recordMysqlEload, and recordMysqlUtangPayment convert +6
     serviceFee: 10,
     referenceNumber: 'GC-9001',
   })
-  assert.equal(pool.db.gcash[0].mobile_number, 639181112233)
-  assert.equal(gcashRow.mobile_number, '+639181112233')
-  assert.equal(sanitizeGcashRow(pool.db.gcash[0]).mobile_number, '+639181112233')
+  assert.equal(pool.db.gcash[0].mobile_number, '639181112233')
+  assert.equal(gcashRow.mobile_number, '639181112233')
+  assert.equal(sanitizeGcashRow(pool.db.gcash[0]).mobile_number, '639181112233')
 
   const eloadRow = await recordMysqlEload(pool, {
     storeId: 1,
@@ -545,8 +545,8 @@ test('recordMysqlGcash, recordMysqlEload, and recordMysqlUtangPayment convert +6
     serviceFee: 2,
     referenceNumber: 'EL-77',
   })
-  assert.equal(pool.db.eload[0].mobile_number, 639191234567)
-  assert.equal(eloadRow.mobile_number, '+639191234567')
+  assert.equal(pool.db.eload[0].mobile_number, '639191234567')
+  assert.equal(eloadRow.mobile_number, '639191234567')
   assert.deepEqual(pool.db.sync.map((s) => `${s.entity_type}:${s.status}`), [
     'sale:pending',
     'utang:pending',

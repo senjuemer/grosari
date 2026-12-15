@@ -192,7 +192,7 @@ describe('Utang credit sales, partial initial payments, stock caps, repayments, 
     expect(coffeeSale.initialPaymentCentavos).toBe(1000)
     expect(coffeeSale.creditPrincipalCentavos).toBe(500)
     expect((await db.storeProducts.get([STORE_ID, COFFEE_VAR])).stockBase).toBe(9)
-    expect(tables.utang[0].contact_number).toBe(639171234567)
+    expect(tables.utang[0].contact_number).toBe('639171234567')
     // Reset total utang rows for Step 2 with clean principal balances mirroring the two credit sales:
     tables.utang[0].principal_amount = 5
     tables.utang[0].paid_amount = 0

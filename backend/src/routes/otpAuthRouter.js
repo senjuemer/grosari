@@ -405,7 +405,7 @@ export function createOtpAuthRouter(
       if (userRow.store_id != null) {
         const storeRes = await dbClient
           .from('store')
-          .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,gcash_account_name,gcash_qr_path,timezone,currency,created_at,updated_at')
+          .select('store_id,user_id,store_name,owner_name,business_type,address,contact_number,receipt_message,timezone,currency,created_at,updated_at')
           .eq('store_id', userRow.store_id)
           .maybeSingle()
         if (!storeRes.error && storeRes.data) {
@@ -497,7 +497,6 @@ export function createOtpAuthRouter(
           password_hash: passwordHash,
           security_question: securityQuestion,
           security_answer_hash: securityAnswerHash,
-          pin_hash_hex: null,
           created_at: nowIso,
           updated_at: nowIso,
         })

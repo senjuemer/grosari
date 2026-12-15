@@ -17,7 +17,7 @@ const storeProfile = {
   storeName: 'Initial Store',
   owner: 'Owner Name',
   address: 'Manila',
-  contact: '0917',
+  contact: '09171234567',
   receiptMessage: 'Salamat!',
   source: 'local',
   pendingSync: false,

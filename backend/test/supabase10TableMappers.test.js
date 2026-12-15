@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { once } from 'node:events'
 import express from 'express'
-import { fromDbPhMobile, toDbPhMobile } from '../src/utils/phMobile.js'
+import { fromDbPhMobile, sanitizePhMobileInput, toDbPhMobile, validatePhMobileInput } from '../src/utils/phMobile.js'
 import { isValidServiceRoleKey, normalizeSupabaseSecretKey } from '../src/supabaseClient.js'
 import {
   ensureStorageBucket,
@@ -23,14 +23,27 @@ import { createStoreReads } from '../src/routes/storeReads.js'
 import { createOtpAuthRouter } from '../src/routes/otpAuthRouter.js'
 import { createSyncRouter } from '../src/routes/syncRouter.js'
 
-test('converts +639XXXXXXXXX to 12-digit BIGINT 639XXXXXXXXX and back', () => {
-  assert.equal(toDbPhMobile('+639171234567'), 639171234567)
-  assert.equal(toDbPhMobile('09171234567'), 639171234567)
-  assert.equal(toDbPhMobile(639171234567), 639171234567)
-  assert.equal(fromDbPhMobile(639171234567), '+639171234567')
-  assert.equal(fromDbPhMobile('639171234567'), '+639171234567')
+test('validates and converts Philippine mobile numbers to VARCHAR(13) strings with 09 (max 12) and 63 (max 13) rules', () => {
+  assert.equal(toDbPhMobile('+639171234567'), '639171234567')
+  assert.equal(toDbPhMobile('09171234567'), '09171234567')
+  assert.equal(toDbPhMobile('091712345678'), '091712345678')
+  assert.equal(toDbPhMobile('6391712345678'), '6391712345678')
+  assert.equal(toDbPhMobile('0917123456789'), null)
+  assert.equal(toDbPhMobile('63917123456789'), null)
+  assert.equal(toDbPhMobile(639171234567), '639171234567')
+  assert.equal(fromDbPhMobile(639171234567), '639171234567')
+  assert.equal(fromDbPhMobile('09171234567'), '09171234567')
+  assert.equal(fromDbPhMobile('9171234567'), '09171234567')
   assert.equal(toDbPhMobile('invalid'), null)
   assert.equal(fromDbPhMobile(null), null)
+
+  assert.equal(sanitizePhMobileInput('0917123456789').value, '091712345678')
+  assert.equal(sanitizePhMobileInput('0917123456789').maxLength, 12)
+  assert.match(sanitizePhMobileInput('0917123456789').error, /09.*12/)
+  assert.equal(sanitizePhMobileInput('63917123456789').value, '6391712345678')
+  assert.equal(sanitizePhMobileInput('63917123456789').maxLength, 13)
+  assert.match(sanitizePhMobileInput('63917123456789').error, /63.*13/)
+  assert.equal(validatePhMobileInput('08171234567').valid, false)
 })
 
 test('normalizes concatenated placeholder sb_secret_ keys and validates legacy service_role JWTs', () => {
@@ -248,9 +261,7 @@ test('otpAuthRouter enforces 5-attempt 03:00 lockout against users table and str
     password_hash: pwHash,
     security_question: 'What was the name of your first pet?',
     security_answer_hash: 'scrypt$' + '0'.repeat(32) + '$' + '0'.repeat(128),
-    pin_hash_hex: '0'.repeat(64),
   })
-  assert.equal(sanitized.pin_hash_hex, undefined)
   assert.equal(sanitized.password_hash, undefined)
   assert.equal(sanitized.security_answer_hash, undefined)
   assert.equal(sanitized.email, undefined)
@@ -809,7 +820,6 @@ test('GET /api/stores/:storeId/bootstrap returns complete 10-table snapshot with
     assert.equal(ownerRes.status, 200)
     const ownerBody = await ownerRes.json()
     assert.equal(ownerBody.store.store_name, 'Grosari Hub')
-    assert.equal(ownerBody.gcashQrUrl, 'https://signed.example/store-gcash-qr/10/qr.png')
     assert.equal(ownerBody.products[0].purchase_cost, 6)
     assert.equal(ownerBody.products[0].quantity, 15)
     assert.equal(ownerBody.products[0].imageUrl, 'https://signed.example/product-images/10/50/product.jpg')
