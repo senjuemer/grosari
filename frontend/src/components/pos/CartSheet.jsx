@@ -24,10 +24,22 @@ export default function CartSheet({ open, onClose, onCheckout }) {
   if (!open) return null
   const hasStockIssues = Boolean(cartValidation && !cartValidation.valid)
 
-  return <div className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-    <section className="absolute inset-x-0 bottom-0 flex max-h-[92dvh] flex-col rounded-t-3xl bg-slate-50 shadow-2xl md:inset-y-0 md:left-auto md:w-[440px] md:rounded-none">
-      <div className="mx-auto mt-2 h-1 w-12 rounded-full bg-slate-300 md:hidden" /><div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-4 md:mt-0"><div><h2 className="flex items-center gap-2 text-lg font-black text-slate-950"><ShoppingBag className="text-sari-700" />Current Cart</h2><p className="text-xs text-slate-500 tabular-nums">{cart.items.length} product line{cart.items.length === 1 ? '' : 's'}</p></div><div className="flex items-center gap-1"><button disabled={!cart.items.length} onClick={() => setConfirmClearOpen(true)} className="rounded-xl px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-30">Clear</button><button onClick={onClose} aria-label="Close cart" className="rounded-xl bg-slate-100 p-2 text-slate-600"><X /></button></div></div>
-      <div className="flex-1 space-y-3 overflow-y-auto p-4">{!cart.items.length && <div className="grid h-56 place-items-center text-center"><div><ShoppingBag size={42} className="mx-auto mb-3 text-slate-300" /><p className="font-bold text-slate-700">Your cart is empty</p><p className="text-sm text-slate-500">Tap a product to get started.</p></div></div>}
+  return <div data-testid="cart-sheet-backdrop" className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <section className="absolute inset-x-0 bottom-0 flex max-h-[90svh] flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl md:inset-y-0 md:left-auto md:max-h-none md:w-[440px] md:rounded-none">
+      <div className="shrink-0">
+        <div className="mx-auto mt-2 h-1 w-12 rounded-full bg-slate-300 md:hidden" />
+        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3.5 md:mt-0">
+          <div>
+            <h2 className="flex items-center gap-2 text-lg font-black text-slate-950"><ShoppingBag className="text-sari-700" />Current Cart</h2>
+            <p className="text-xs text-slate-500 tabular-nums">{cart.items.length} product line{cart.items.length === 1 ? '' : 's'}</p>
+          </div>
+          <div className="flex items-center gap-1">
+            <button disabled={!cart.items.length} onClick={() => setConfirmClearOpen(true)} className="rounded-xl px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-30">Clear</button>
+            <button onClick={onClose} aria-label="Close cart" className="rounded-xl bg-slate-100 p-2 text-slate-600"><X /></button>
+          </div>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 px-4 py-3">{!cart.items.length && <div className="grid h-56 place-items-center text-center"><div><ShoppingBag size={42} className="mx-auto mb-3 text-slate-300" /><p className="font-bold text-slate-700">Your cart is empty</p><p className="text-sm text-slate-500">Tap a product to get started.</p></div></div>}
         {hasStockIssues && (
           <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
             <div className="flex items-center gap-2 font-black text-rose-700">
@@ -48,9 +60,9 @@ export default function CartSheet({ open, onClose, onCheckout }) {
           onSetQuantity={(quantity) => setQuantity(line.key, quantity)}
         />)}
       </div>
-      <div className="border-t border-slate-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div className="mb-3 flex gap-2"><select aria-label="Discount type" value={cart.discount.type} onChange={(e) => setDiscount({ ...cart.discount, type: e.target.value })} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-base font-semibold sm:text-sm"><option value="fixed">₱ Discount</option><option value="percent">% Discount</option></select><input aria-label="Discount value" type="number" min="0" value={cart.discount.value} onChange={(e) => setDiscount({ ...cart.discount, value: e.target.value })} className="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-base tabular-nums outline-none focus:border-sari-600 sm:text-sm" placeholder="0" /></div>
+      <div className="shrink-0 border-t border-slate-200 bg-white px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+1rem)]"><div className="mb-3 flex gap-2"><select aria-label="Discount type" value={cart.discount.type} onChange={(e) => setDiscount({ ...cart.discount, type: e.target.value })} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-base font-semibold sm:text-sm"><option value="fixed">₱ Discount</option><option value="percent">% Discount</option></select><input aria-label="Discount value" type="number" min="0" value={cart.discount.value} onChange={(e) => setDiscount({ ...cart.discount, value: e.target.value })} className="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-base tabular-nums outline-none focus:border-sari-600 sm:text-sm" placeholder="0" /></div>
         <div className="space-y-1 text-sm"><div className="flex justify-between text-slate-500"><span>Subtotal</span><span className="font-semibold tabular-nums">{formatPeso(subtotal)}</span></div><div className="flex justify-between text-rose-600"><span>Discount</span><span className="font-semibold tabular-nums">− {formatPeso(discount)}</span></div><div className="flex justify-between border-t border-slate-100 pt-2 text-lg font-black text-slate-950"><span>Total Amount</span><span className="tabular-nums text-sari-700">{formatPeso(total)}</span></div></div>
-        <button disabled={!cart.items.length || hasStockIssues} onClick={onCheckout} className="mt-4 w-full rounded-2xl bg-sari-700 py-4 font-black text-white shadow-lg shadow-emerald-900/15 hover:bg-sari-800 disabled:bg-slate-300 disabled:shadow-none">Proceed to payment · {formatPeso(total)}</button>
+        <button disabled={!cart.items.length || hasStockIssues} onClick={onCheckout} className="mt-3 min-h-12 w-full rounded-2xl bg-sari-700 py-3.5 text-base font-black text-white shadow-md hover:bg-sari-800 disabled:bg-slate-300 disabled:shadow-none">Proceed to payment · {formatPeso(total)}</button>
       </div>
     </section>
     <ConfirmDialog

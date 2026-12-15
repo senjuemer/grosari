@@ -375,7 +375,7 @@ export default function ImageCropModal({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-slate-100 px-5 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] sm:pb-4">
           <button
             type="button"
             disabled={busy}

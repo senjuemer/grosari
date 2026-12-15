@@ -58,7 +58,7 @@ export default function Receipt({
 
   return createPortal(
     <div
-      className="receipt-overlay fixed inset-0 z-50 overflow-y-auto bg-slate-100 p-3 sm:p-8"
+      className="receipt-overlay fixed inset-0 z-[70] overflow-y-auto bg-slate-100 p-3 pb-[calc(env(safe-area-inset-bottom)+1rem)] sm:p-8"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose?.() }}
     >
       <div className="receipt-dialog mx-auto max-w-md">
