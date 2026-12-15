@@ -39,6 +39,7 @@ export default function ImageCropModal({
   file = null,
   src = '',
   mode = 'product', // 'avatar' | 'qr' | 'product' | 'square'
+  aspectLabel = '1:1',
   title = 'Crop & adjust image',
   outputSize = mode === 'avatar' ? 512 : 640,
   maxOutputBytes = 145 * 1024,
@@ -241,8 +242,15 @@ export default function ImageCropModal({
       <div className="flex max-h-[94dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <div>
-            <p className="text-[11px] font-extrabold uppercase tracking-wider text-sari-700">Image Editor</p>
-            <h2 id="image-crop-modal-title" className="text-lg font-black text-slate-900">{title}</h2>
+            <div className="flex items-center gap-2">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-sari-700">Image Editor</p>
+              {aspectLabel && (
+                <span className="rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-950">
+                  {aspectLabel}
+                </span>
+              )}
+            </div>
+            <h2 id="image-crop-modal-title" className="mt-0.5 text-lg font-black text-slate-900">{title}</h2>
           </div>
           <button
             type="button"

@@ -179,29 +179,94 @@ export default function ForgotPassword() {
     setStatusMessage('')
   }
 
-  return (
-    <main className="flex min-h-dvh items-center justify-center bg-slate-50 px-5 py-10 sm:px-8">
-      <section className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 shadow-soft sm:p-9">
-        <Link to="/login" className="mb-6 inline-flex items-center gap-2 text-sm font-semibold text-slate-500 hover:text-sari-700">
-          <ArrowLeft size={17} /> Back to sign in
-        </Link>
+  const resetSteps = [
+    { id: 1, label: '1. Username' },
+    { id: 2, label: '2. Security Question' },
+    { id: 3, label: '3. New Password' },
+  ]
 
-        <div className="mb-6">
-          <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl border border-amber-300 bg-amber-50 text-amber-900">
-            <KeyRound size={22} />
+  return (
+    <main className="flex min-h-dvh flex-col bg-slate-50">
+      {/* Compact Emerald Mobile Header */}
+      <header className="flex items-center justify-between bg-gradient-to-r from-emerald-800 via-sari-700 to-emerald-700 px-4 py-3.5 text-white shadow-sm md:hidden">
+        <Link to="/login" className="flex min-w-0 items-center gap-2.5">
+          <span className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-xl bg-white p-1 shadow-sm">
+            <img src="/icons/grosari-icon-192-v2.png" alt="Grosari POS" className="h-full w-full object-contain" />
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-black leading-tight">Grosari POS</p>
+            <p className="truncate text-[10px] font-semibold text-emerald-100">Sari-Sari &amp; Grocery</p>
           </div>
-          <p className="inline-block rounded-full bg-sari-50 px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-widest text-sari-700">
-            Step {step} of 3
-          </p>
-          <h1 className="mt-1 text-3xl font-black tracking-tight text-slate-950">
-            Reset Password
-          </h1>
-          <p className="mt-2 text-sm leading-6 text-slate-500">
-            {step === 1 && 'Enter your username to view your password recovery question.'}
-            {step === 2 && `Answer the security question for @${usernameInput} to verify your identity.`}
-            {step === 3 && 'Create a new password combining English letters and numbers.'}
-          </p>
-        </div>
+        </Link>
+        <span className="shrink-0 rounded-full border border-amber-300/60 bg-amber-400 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-950">
+          Account Recovery
+        </span>
+      </header>
+
+      <div className="flex flex-1 items-center justify-center px-4 py-6 sm:px-8 sm:py-10">
+        <section className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 shadow-soft sm:p-8">
+          <Link to="/login" className="mb-5 inline-flex items-center gap-2 text-sm font-semibold text-slate-500 hover:text-sari-700">
+            <ArrowLeft size={17} /> Back to sign in
+          </Link>
+
+          <div className="mb-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="grid h-11 w-11 place-items-center rounded-2xl border border-amber-300 bg-amber-50 text-amber-900">
+                <KeyRound size={20} />
+              </div>
+              <p className="inline-block rounded-full border border-amber-300 bg-amber-100 px-3 py-1 text-[11px] font-extrabold uppercase tracking-widest text-amber-950">
+                Step {step} of 3
+              </p>
+            </div>
+            <h1 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">
+              Reset Password
+            </h1>
+            <p className="mt-1.5 text-sm leading-6 text-slate-500">
+              {step === 1 && 'Enter your username to view your password recovery question.'}
+              {step === 2 && `Answer the security question for @${usernameInput} to verify your identity.`}
+              {step === 3 && 'Create a new password combining English letters and numbers.'}
+            </p>
+          </div>
+
+          {/* 3-Node Horizontal Visual Stepper */}
+          <ol aria-label="Reset progress" className="mb-6 grid grid-cols-3 gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5">
+            {resetSteps.map((node) => {
+              const completed = step > node.id
+              const active = step === node.id
+              return (
+                <li
+                  key={node.id}
+                  aria-current={active ? 'step' : undefined}
+                  className="flex flex-col items-center text-center"
+                >
+                  <div className="flex w-full items-center justify-center gap-1">
+                    <span
+                      className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] font-black transition ${
+                        completed
+                          ? 'bg-sari-700 text-white'
+                          : active
+                            ? 'border border-amber-400 bg-amber-400 text-slate-950 shadow-sm'
+                            : 'border border-slate-200 bg-white text-slate-400'
+                      }`}
+                    >
+                      {completed ? <CheckCircle2 size={14} /> : node.id}
+                    </span>
+                  </div>
+                  <span
+                    className={`mt-1.5 text-[10px] font-bold leading-tight ${
+                      completed
+                        ? 'text-sari-700'
+                        : active
+                          ? 'text-slate-950'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    {node.label}
+                  </span>
+                </li>
+              )
+            })}
+          </ol>
 
         {isLocked && (
           <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">
@@ -390,7 +455,8 @@ export default function ForgotPassword() {
         <p className="mt-7 text-center text-sm text-slate-500">
           <Link to="/login" className="font-bold text-sari-700">Return to sign in</Link>
         </p>
-      </section>
+        </section>
+      </div>
     </main>
   )
 }

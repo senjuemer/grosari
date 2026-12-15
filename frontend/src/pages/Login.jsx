@@ -190,27 +190,44 @@ export default function Login() {
         <p className="relative text-xs text-emerald-100/70">Secure access for your store team</p>
       </aside>
 
-      <section className="flex min-h-dvh items-center justify-center px-5 py-6 sm:px-10 sm:py-10">
-        <div className="w-full max-w-md">
-          <div className="mb-5 flex justify-center lg:hidden">
-            <img
-              src="/grosari-logo.png"
-              alt="Grosari POS — Sari-Sari Store & Grocery POS System"
-              className="h-auto w-[min(100%,16rem)] object-contain"
-            />
-          </div>
-
-          <div className="mb-5 lg:mb-6">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-3xl font-black tracking-tight text-slate-950">Welcome back</h2>
-              {isOffline && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800">
-                  <WifiOff size={12} /> Offline Mode
-                </span>
-              )}
+      <section className="flex min-h-dvh flex-col bg-slate-50 md:bg-white lg:justify-center">
+        {/* Compact Emerald Mobile Header */}
+        <header className="flex items-center justify-between bg-gradient-to-r from-emerald-800 via-sari-700 to-emerald-700 px-4 py-3.5 text-white shadow-sm md:hidden">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-xl bg-white p-1 shadow-sm">
+              <img src="/icons/grosari-icon-192-v2.png" alt="Grosari POS" className="h-full w-full object-contain" />
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-black leading-tight">Grosari POS</p>
+              <p className="truncate text-[10px] font-semibold text-emerald-100">Sari-Sari &amp; Grocery</p>
             </div>
-            <p className="mt-2 text-sm text-slate-500">Sign in with your username and password.</p>
           </div>
+          <span className="shrink-0 rounded-full border border-amber-300/60 bg-amber-400 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-950">
+            Store Sign In
+          </span>
+        </header>
+
+        <div className="flex flex-1 items-center justify-center px-4 py-6 sm:px-8 sm:py-10">
+          <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 shadow-soft sm:p-8 lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none">
+            <div className="mb-5 hidden justify-center md:flex lg:hidden">
+              <img
+                src="/grosari-logo.png"
+                alt="Grosari POS — Sari-Sari Store & Grocery POS System"
+                className="h-auto w-[min(100%,16rem)] object-contain"
+              />
+            </div>
+
+            <div className="mb-5 lg:mb-6">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Welcome back</h2>
+                {isOffline && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800">
+                    <WifiOff size={12} /> Offline Mode
+                  </span>
+                )}
+              </div>
+              <p className="mt-2 text-sm text-slate-500">Sign in with your username and password.</p>
+            </div>
 
           {location.state?.notice && (
             <div role="status" className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
@@ -310,12 +327,13 @@ export default function Login() {
             </Link>
           </div>
 
-          <p className="mt-4 text-center text-sm text-slate-500 sm:mt-5">
-            New to Grosari POS?{' '}
-            <Link to="/signup" className="inline-flex min-h-11 items-center justify-center px-1 font-bold text-sari-700 hover:text-sari-800">
-              Create your store account
-            </Link>
-          </p>
+            <p className="mt-4 text-center text-sm text-slate-500 sm:mt-5">
+              New to Grosari POS?{' '}
+              <Link to="/signup" className="inline-flex min-h-11 items-center justify-center px-1 font-bold text-sari-700 hover:text-sari-800">
+                Create your store account
+              </Link>
+            </p>
+          </div>
         </div>
       </section>
     </main>

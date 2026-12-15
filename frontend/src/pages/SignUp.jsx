@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import ImageCropModal from '../components/common/ImageCropModal'
 import { fileToDataUrl, uploadUserAvatar, validateAvatarFile } from '../services/avatarStorage'
 import {
   CUSTOM_SECURITY_QUESTION_OPTION,
@@ -52,6 +53,7 @@ export default function SignUp() {
   const [showSecurityAnswer, setShowSecurityAnswer] = useState(false)
   const [avatarFile, setAvatarFile] = useState(null)
   const [avatarPreview, setAvatarPreview] = useState('')
+  const [cropFile, setCropFile] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
   const [error, setError] = useState('')
@@ -63,21 +65,33 @@ export default function SignUp() {
   async function handleAvatarChange(event) {
     setError('')
     const file = event.target.files?.[0]
+    event.target.value = ''
     if (!file) return
     try {
       validateAvatarFile(file)
-      const dataUrl = await fileToDataUrl(file)
-      setAvatarFile(file)
-      setAvatarPreview(dataUrl || '')
+      setCropFile(file)
     } catch (fileErr) {
       setError(fileErr.message)
-      event.target.value = ''
+    }
+  }
+
+  async function handleAvatarCropConfirm({ file: croppedFile, dataUrl }) {
+    setCropFile(null)
+    if (!croppedFile && !dataUrl) return
+    setError('')
+    try {
+      const resolvedUrl = dataUrl || (croppedFile ? await fileToDataUrl(croppedFile) : '')
+      setAvatarFile(croppedFile || null)
+      setAvatarPreview(resolvedUrl || '')
+    } catch (cropErr) {
+      setError(cropErr.message || 'Could not process profile picture.')
     }
   }
 
   function clearAvatar() {
     setAvatarFile(null)
     setAvatarPreview('')
+    setCropFile(null)
   }
 
   async function handleSubmit(event) {
@@ -145,15 +159,32 @@ export default function SignUp() {
   const isCustomQuestion = selectedQuestion === CUSTOM_SECURITY_QUESTION_OPTION
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 py-8 sm:px-8">
-      <section className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-5 shadow-soft sm:p-9">
-        <Link to="/login" className="mb-6 flex items-center gap-3">
-          <img src="/icons/grosari-icon-192-v2.png" alt="" className="h-12 w-12 rounded-xl border border-emerald-200 bg-sari-50 p-1" />
-          <span>
-            <span className="block font-black text-slate-950">Grosari POS</span>
-            <span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">New Store Owner Sign Up</span>
+    <main className="flex min-h-dvh flex-col bg-slate-50">
+      {/* Compact Emerald Mobile Header */}
+      <header className="flex items-center justify-between bg-gradient-to-r from-emerald-800 via-sari-700 to-emerald-700 px-4 py-3.5 text-white shadow-sm md:hidden">
+        <Link to="/login" className="flex min-w-0 items-center gap-2.5">
+          <span className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-xl bg-white p-1 shadow-sm">
+            <img src="/icons/grosari-icon-192-v2.png" alt="Grosari POS" className="h-full w-full object-contain" />
           </span>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-black leading-tight">Grosari POS</p>
+            <p className="truncate text-[10px] font-semibold text-emerald-100">Sari-Sari &amp; Grocery</p>
+          </div>
         </Link>
+        <span className="shrink-0 rounded-full border border-amber-300/60 bg-amber-400 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-950">
+          Create Account
+        </span>
+      </header>
+
+      <div className="flex flex-1 items-center justify-center px-4 py-6 sm:px-8 sm:py-10">
+        <section className="w-full max-w-xl rounded-3xl border border-slate-200 bg-white p-5 shadow-soft sm:p-8">
+          <Link to="/login" className="mb-6 hidden items-center gap-3 md:flex">
+            <img src="/icons/grosari-icon-192-v2.png" alt="" className="h-12 w-12 rounded-xl border border-emerald-200 bg-sari-50 p-1" />
+            <span>
+              <span className="block font-black text-slate-950">Grosari POS</span>
+              <span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">New Store Owner Sign Up</span>
+            </span>
+          </Link>
 
         <div className="mb-6">
           <h1 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Create your store account</h1>
@@ -285,86 +316,88 @@ export default function SignUp() {
             </label>
           </div>
 
-          <label className="block">
-            <span className="mb-1.5 block text-sm font-semibold text-slate-700">Username</span>
-            <span className="relative block">
-              <KeyRound size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                id="signup-username"
-                type="text"
-                required
-                maxLength={12}
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(sanitizeUsernameInput(e.target.value))}
-                placeholder="e.g. nanaynena1"
-                className={fieldClass}
-              />
-            </span>
-            <span className={`mt-1 block text-xs ${usernameValid ? 'text-slate-500' : 'font-semibold text-rose-600'}`}>
-              3–12 English letters and numbers only (no spaces or symbols).{trimmedUsername ? ` Handle: @${trimmedUsername.toLowerCase()}` : ''}
-            </span>
-          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Username</span>
+              <span className="relative block">
+                <KeyRound size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="signup-username"
+                  type="text"
+                  required
+                  maxLength={12}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(sanitizeUsernameInput(e.target.value))}
+                  placeholder="e.g. nanaynena1"
+                  className={fieldClass}
+                />
+              </span>
+              <span className={`mt-1 block text-xs ${usernameValid ? 'text-slate-500' : 'font-semibold text-rose-600'}`}>
+                3–12 English letters and numbers only.{trimmedUsername ? ` Handle: @${trimmedUsername.toLowerCase()}` : ''}
+              </span>
+            </label>
 
-          <label className="block">
-            <span className="mb-1.5 block text-sm font-semibold text-slate-700">Password</span>
-            <span className="relative block">
-              <Lock size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                id="signup-password"
-                type={showPassword ? 'text' : 'password'}
-                required
-                maxLength={64}
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 6 chars with letters & numbers"
-                className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
-              />
-              <button
-                type="button"
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                onClick={() => setShowPassword((prev) => !prev)}
-                className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-              </button>
-            </span>
-            <span className={`mt-1 block text-xs ${passwordValid ? 'text-slate-500' : 'font-semibold text-rose-600'}`}>
-              Combine English letters and numbers (minimum 6 characters).
-            </span>
-          </label>
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Password</span>
+              <span className="relative block">
+                <Lock size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="signup-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  maxLength={64}
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 6 chars with letters & numbers"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </span>
+              <span className={`mt-1 block text-xs ${passwordValid ? 'text-slate-500' : 'font-semibold text-rose-600'}`}>
+                Combine English letters and numbers (minimum 6 characters).
+              </span>
+            </label>
 
-          <label className="block">
-            <span className="mb-1.5 block text-sm font-semibold text-slate-700">Confirm Password</span>
-            <span className="relative block">
-              <Lock size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                id="signup-confirm-password"
-                type={showConfirmPassword ? 'text' : 'password'}
-                required
-                maxLength={64}
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Re-enter your password"
-                className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
-              />
-              <button
-                type="button"
-                aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                onClick={() => setShowConfirmPassword((prev) => !prev)}
-                className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-              </button>
-            </span>
-          </label>
+            <label className="block sm:col-span-2">
+              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Confirm Password</span>
+              <span className="relative block">
+                <Lock size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="signup-confirm-password"
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  required
+                  maxLength={64}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your password"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
+                />
+                <button
+                  type="button"
+                  aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </span>
+            </label>
+          </div>
 
-          <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+          <div className="grid gap-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2">
             <label className="block">
               <span className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold text-slate-700">
                 <HelpCircle size={16} className="text-sari-700" />
@@ -382,22 +415,6 @@ export default function SignUp() {
                 <option value={CUSTOM_SECURITY_QUESTION_OPTION}>Write my own question</option>
               </select>
             </label>
-
-            {isCustomQuestion && (
-              <label className="block">
-                <span className="mb-1.5 block text-sm font-semibold text-slate-700">Custom Security Question</span>
-                <input
-                  id="signup-custom-security-question"
-                  type="text"
-                  required
-                  maxLength={200}
-                  value={customQuestion}
-                  onChange={(e) => setCustomQuestion(e.target.value)}
-                  placeholder="Write your own recovery question"
-                  className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
-                />
-              </label>
-            )}
 
             <label className="block">
               <span className="mb-1.5 block text-sm font-semibold text-slate-700">Security Answer</span>
@@ -426,10 +443,27 @@ export default function SignUp() {
                   {showSecurityAnswer ? <EyeOff size={17} /> : <Eye size={17} />}
                 </button>
               </span>
-              <span className="mt-1 block text-xs text-slate-500">
-                Used to reset your password if you forget it — no email needed.
-              </span>
             </label>
+
+            {isCustomQuestion && (
+              <label className="block sm:col-span-2">
+                <span className="mb-1.5 block text-sm font-semibold text-slate-700">Custom Security Question</span>
+                <input
+                  id="signup-custom-security-question"
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={customQuestion}
+                  onChange={(e) => setCustomQuestion(e.target.value)}
+                  placeholder="Write your own recovery question"
+                  className="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
+                />
+              </label>
+            )}
+
+            <p className="text-xs text-slate-500 sm:col-span-2">
+              Used to reset your password if you forget it — no email needed.
+            </p>
           </div>
 
           <button
@@ -444,7 +478,19 @@ export default function SignUp() {
         <p className="mt-5 text-center text-sm text-slate-500">
           Already have an account? <Link to="/login" className="inline-flex min-h-11 items-center px-1 font-bold text-sari-700">Sign in</Link>
         </p>
-      </section>
+        </section>
+      </div>
+
+      <ImageCropModal
+        open={Boolean(cropFile)}
+        file={cropFile}
+        mode="avatar"
+        aspectLabel="1:1"
+        title="Crop owner profile picture"
+        outputSize={512}
+        onCancel={() => setCropFile(null)}
+        onConfirm={handleAvatarCropConfirm}
+      />
     </main>
   )
 }
