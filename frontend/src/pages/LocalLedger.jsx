@@ -8,23 +8,14 @@ import { isHostedSyncEnabled } from '../services/sync'
 import { formatPeso, pesosToCentavos } from '../utils/currency'
 import UtangLedger from '../components/ledger/UtangLedger'
 import GcashServices from '../components/ledger/GcashServices'
+import EloadServices from '../components/ledger/EloadServices'
 import {
   loadMergedLedgerRecords,
   removeLocalUnsyncedRecord,
-  saveStoreCustomer,
   saveStoreExpense,
 } from '../services/cloudLedgers'
 
 const configs = {
-  customer: {
-    title: 'Customers',
-    description: 'Maintain store-scoped customer records.',
-    fields: [
-      { key: 'name', label: 'Customer name', required: true },
-      { key: 'contact', label: 'Mobile number', type: 'tel' },
-      { key: 'address', label: 'Address' },
-    ],
-  },
   expense: {
     title: 'Expenses',
     description: 'Record operating expenses for store financial reports.',
@@ -40,6 +31,7 @@ const configs = {
 export default function LocalLedger({ type }) {
   if (type === 'utang') return <UtangLedger />
   if (type === 'gcash') return <GcashServices />
+  if (type === 'eload') return <EloadServices />
   return <StoreLedgerView type={type} />
 }
 
@@ -117,14 +109,7 @@ function StoreLedgerView({ type }) {
 
     setSaving(true)
     try {
-      if (type === 'customer') {
-        await saveStoreCustomer({
-          user,
-          name: completed.name,
-          contact: completed.contact || '',
-          address: completed.address || '',
-        })
-      } else if (type === 'expense') {
+      if (type === 'expense') {
         const amountCentavos = pesosToCentavos(completed.amount)
         await saveStoreExpense({
           user,
@@ -177,7 +162,7 @@ function StoreLedgerView({ type }) {
     [records, config.status],
   )
   const description = localOnly
-    ? `${type === 'customer' ? 'Customer' : 'Expense'} records are stored in this browser profile and are not shared with other devices.`
+    ? 'Expense records are stored in this browser profile and are not shared with other devices.'
     : config.description
 
   return (
@@ -200,7 +185,7 @@ function StoreLedgerView({ type }) {
       {config.fields.some((f) => f.money) && (
         <div className="mb-4 rounded-2xl bg-gradient-to-br from-sari-700 to-emerald-800 p-4 text-white shadow-soft">
           <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-100">
-            {config.status ? 'Outstanding total' : (user?.storeRole !== 'owner' && type === 'eload' ? 'My recorded total' : 'Recorded total')}
+            {config.status ? 'Outstanding total' : 'Recorded total'}
           </p>
           <p className="mt-1 text-2xl font-black tabular-nums">{formatPeso(total)}</p>
         </div>

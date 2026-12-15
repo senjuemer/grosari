@@ -14,7 +14,7 @@ import { Link } from 'react-router-dom'
 import PageHeader from '../components/common/PageHeader'
 import { useAuth } from '../context/AuthContext'
 import { addReconciliationNote, getReconciliationNotes, getScopedReconciliationEvents, removeScopedReconciliationEvent } from '../database/reconciliation'
-import { getSyncDiagnostics, isHostedSyncEnabled, syncService } from '../services/sync'
+import { clearSyncDiagnostics, getSyncDiagnostics, isHostedSyncEnabled, syncService } from '../services/sync'
 import { deriveSyncStatusSummary, describeSyncError, formatSyncQueueStatus } from '../services/syncStatus'
 import { formatPeso } from '../utils/currency'
 import { useStoreProfile } from '../services/storeProfile'
@@ -221,6 +221,10 @@ export default function SyncCenter({ embedded = false }) {
     if (!confirmed) return
     try {
       await removeScopedReconciliationEvent({ user, eventId })
+      const remainingEvents = await getScopedReconciliationEvents({ id: userId, storeId, storeRole })
+      if (!remainingEvents.some((item) => item.status !== 'SYNCED')) {
+        clearSyncDiagnostics?.({ id: userId, storeId, storeRole })
+      }
       await load()
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('grosari:sync-completed'))

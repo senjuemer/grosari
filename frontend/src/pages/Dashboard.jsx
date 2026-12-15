@@ -159,13 +159,13 @@ export default function Dashboard() {
     { label: 'POS Sell', to: '/pos', icon: ShoppingBasket, tone: 'bg-sari-50 text-sari-700 border-emerald-200' },
     { label: 'Utang Credit', to: '/utang', icon: WalletCards, tone: 'bg-amber-50 text-amber-900 border-amber-300' },
     { label: 'GCash', to: '/gcash', icon: CircleDollarSign, tone: 'bg-sky-50 text-sky-700 border-sky-200' },
-    { label: 'e-Load', to: '/gcash', icon: Smartphone, tone: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+    { label: 'e-Load', to: '/eload', icon: Smartphone, tone: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
     isOwner
       ? { label: 'Manage Stock', to: '/inventory', icon: Package, tone: 'bg-violet-50 text-violet-700 border-violet-200' }
       : { label: 'Sales', to: '/sales', icon: ReceiptText, tone: 'bg-violet-50 text-violet-700 border-violet-200' },
     isOwner
       ? { label: 'Reports', to: '/reports', icon: BarChart3, tone: 'bg-slate-100 text-slate-800 border-slate-200' }
-      : { label: 'Customers', to: '/customers', icon: UsersRound, tone: 'bg-slate-100 text-slate-800 border-slate-200' },
+      : { label: 'My Profile', to: '/settings?section=profile', icon: UserRound, tone: 'bg-slate-100 text-slate-800 border-slate-200' },
   ], [isOwner])
 
   const digitalVolumeCentavos = (kpis?.gcashCashInCentavos || 0) + (kpis?.gcashCashOutCentavos || 0) + (kpis?.eloadSalesCentavos || 0)

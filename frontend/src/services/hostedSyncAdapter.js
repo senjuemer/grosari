@@ -71,6 +71,9 @@ async function prepare(event, user) {
             expected_factor: String(mapping.factor),
             ...(priorItem && 'unit' in priorItem ? { unit: priorItem.unit } : {}),
             ...(priorItem && 'unit_label' in priorItem ? { unit_label: priorItem.unit_label } : {}),
+            ...(priorItem && 'name' in priorItem ? { name: priorItem.name } : {}),
+            ...(priorItem && 'barcode' in priorItem ? { barcode: priorItem.barcode } : {}),
+            ...(priorItem && 'sku' in priorItem ? { sku: priorItem.sku } : {}),
             quantity: line.quantity,
             expected_price: amount(line.unitPriceCentavos),
           }
@@ -118,17 +121,24 @@ async function prepare(event, user) {
         ?? (isEntityId(unit?.unitId) ? String(unit.unitId) : isEntityId(unit?.id) ? String(unit.id) : serverVariantId)
       const unitVariantMismatch = Boolean(unit?.serverVariantId && serverVariantId && String(unit.serverVariantId) !== String(serverVariantId))
       const lineFactor = Number(line.conversionFactor ?? unit?.factor ?? 1)
+      const activeProducts = products.filter(candidate => !candidate.archivedAt && !candidate.deleted)
       if (units.length !== 1 || !isEntityId(serverVariantId) || !isEntityId(serverUnitId) || unitVariantMismatch || !Number.isFinite(unit.factor) || unit.factor <= 0 || unit.factor !== lineFactor
-        || products.filter(candidate => (candidate.serverVariantId ?? String(candidate.id)) === String(serverVariantId)).length !== 1
-        || products.flatMap(candidate => candidate.units || []).filter(candidate => (candidate.serverUnitId ?? String(candidate.id)) === String(serverUnitId)).length !== 1
+        || activeProducts.filter(candidate => (candidate.serverVariantId ?? String(candidate.id)) === String(serverVariantId)).length !== 1
+        || activeProducts.flatMap(candidate => candidate.units || []).filter(candidate => (candidate.serverUnitId ?? String(candidate.id)) === String(serverUnitId)).length !== 1
         || !Number.isFinite(line.quantity) || line.quantity <= 0 || Math.abs(line.quantity * 1000 - Math.round(line.quantity * 1000)) > 1e-7) throw failure('UNMAPPED_PRODUCT_UNIT')
       const resolvedUnit = normalizeProductUnit(line.unit ?? line.unitLabel, unit.label || product.baseUnit || 'piece')
+      const cleanName = typeof (line.name ?? product.name) === 'string' ? String(line.name ?? product.name).trim() : ''
+      const cleanBarcode = typeof (line.barcode ?? product.barcode) === 'string' ? String(line.barcode ?? product.barcode).trim() : ''
+      const cleanSku = typeof (line.sku ?? product.sku) === 'string' ? String(line.sku ?? product.sku).trim() : ''
       items.push({
         unit_id: serverUnitId,
         expected_variant_id: serverVariantId,
         expected_factor: String(unit.factor),
         unit: resolvedUnit,
         unit_label: String(line.unitLabel || unit.label || resolvedUnit),
+        ...(cleanName ? { name: cleanName } : {}),
+        ...(cleanBarcode ? { barcode: cleanBarcode } : {}),
+        ...(cleanSku ? { sku: cleanSku } : {}),
         quantity: line.quantity,
         expected_price: amount(line.unitPriceCentavos),
       })
@@ -213,11 +223,11 @@ export function createHostedSyncAdapter({ enabled = false, clientFactory, getSes
   }
   function acknowledgement(data, event, acknowledgedAt = clock().toISOString()) {
     try {
-      const validReceipt = typeof data?.receipt_number === 'string' && /^R-[A-Za-z0-9-]+$/.test(data.receipt_number)
-      if (!data || Array.isArray(data) || Object.keys(data).some(key => !['status', 'sale_id', 'receipt_number', 'total'].includes(key)) || data.status !== 'applied' || !isEntityId(data.sale_id) || !validReceipt || !Number.isFinite(Date.parse(acknowledgedAt))) throw failure('INVALID_ACKNOWLEDGEMENT')
+      const validReceipt = typeof data?.receipt_number === 'string' && /^(?:R|POS|OR|GS)-[A-Za-z0-9-]+$/.test(data.receipt_number)
+      if (!data || Array.isArray(data) || Object.keys(data).some(key => !['status', 'sale_id', 'receipt_number', 'total', 'deduplicated', 'utang'].includes(key)) || data.status !== 'applied' || !isEntityId(data.sale_id) || !validReceipt || !Number.isFinite(Date.parse(acknowledgedAt))) throw failure('INVALID_ACKNOWLEDGEMENT')
       const totalCentavos = pesoCentavos(data.total)
       if (totalCentavos !== event.payload.totalCentavos) throw failure('INVALID_ACKNOWLEDGEMENT')
-      return { status: 'accepted', operationId: event.operationId, serverSaleId: data.sale_id, receiptNumber: data.receipt_number, acknowledgedAt, totalCentavos }
+      return { status: 'accepted', operationId: event.operationId, serverSaleId: String(data.sale_id), receiptNumber: data.receipt_number, acknowledgedAt, totalCentavos }
     } catch { throw failure('INVALID_ACKNOWLEDGEMENT') }
   }
   async function operation({ user, event }, reconcile) {

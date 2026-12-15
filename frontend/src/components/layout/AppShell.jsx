@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { BarChart3, CircleDollarSign, MoreHorizontal, Package, ReceiptText, ShoppingBasket, Smartphone, WalletCards, X } from 'lucide-react'
+import { CircleDollarSign, MoreHorizontal, Package, ShoppingBasket, WalletCards, X } from 'lucide-react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { getSyncDiagnostics, isHostedSyncEnabled, repairAndRecoverOutboxOperations, syncService } from '../../services/sync'
 import { fetchStoreSyncSchedule, getStoreSyncSchedule } from '../../services/syncSchedule'
@@ -13,18 +13,9 @@ import { applyRealtimeStoreProfileUpdate, fetchAndCacheActorProfile, fetchAndCac
 
 const titles = {
   '/dashboard': 'Dashboard', '/pos': 'POS', '/inventory': 'Inventory', '/sales': 'Sales & Transactions',
-  '/customers': 'Customers', '/utang': 'Utang', '/gcash': 'GCash Services',
+  '/utang': 'Utang', '/gcash': 'GCash Services', '/eload': 'e-Load',
   '/expenses': 'Expenses', '/reports': 'Reports', '/settings': 'Settings',
 }
-const DESKTOP_QUICK_MODULES = [
-  { label: 'POS Sell', path: '/pos', icon: ShoppingBasket },
-  { label: 'Utang Credit', path: '/utang', icon: WalletCards },
-  { label: 'GCash', path: '/gcash', icon: CircleDollarSign },
-  { label: 'e-Load', path: '/gcash', icon: Smartphone, aliasFor: 'eload' },
-  { label: 'Inventory', path: '/inventory', icon: Package, adminOnly: true },
-  { label: 'Sales History', path: '/sales', icon: ReceiptText },
-  { label: 'Reports', path: '/reports', icon: BarChart3, adminOnly: true },
-]
 
 export default function AppShell() {
   const location = useLocation()
@@ -147,7 +138,6 @@ export default function AppShell() {
       ]
   const visibleMobilePaths = new Set(visibleMobileItems.map((item) => item.path))
   const visibleMobileMoreItems = authorizedItems.filter((item) => !visibleMobilePaths.has(item.path))
-  const visibleQuickModules = isAdmin ? DESKTOP_QUICK_MODULES : DESKTOP_QUICK_MODULES.filter((item) => !item.adminOnly)
 
   useEffect(() => {
     let active = true
@@ -204,6 +194,16 @@ export default function AppShell() {
     const onScheduleUpdated = () => {
       scheduleNextSync()
     }
+    const onSyncCompleted = () => {
+      void updatePending().then((count) => {
+        const currentActor = userRef.current
+        const diag = currentActor ? getSyncDiagnostics(currentActor) : null
+        if (count === 0 && !diag?.lastErrorCode) {
+          setSyncError((prev) => (prev === '' ? prev : ''))
+          setSyncState((prev) => (prev === 'synced' ? prev : 'synced'))
+        }
+      })
+    }
     const onLocalMutation = () => {
       void updatePending()
       if (!navigator.onLine || !isHostedSyncEnabled()) return
@@ -215,6 +215,7 @@ export default function AppShell() {
     }
     window.addEventListener('online', connected); window.addEventListener('offline', connected)
     window.addEventListener('grosari:sync-schedule-updated', onScheduleUpdated)
+    window.addEventListener('grosari:sync-completed', onSyncCompleted)
     window.addEventListener('grosari:local-mutation', onLocalMutation)
     window.addEventListener('grosari:sale-completed', onLocalMutation)
 
@@ -288,6 +289,7 @@ export default function AppShell() {
       window.removeEventListener('online', connected)
       window.removeEventListener('offline', connected)
       window.removeEventListener('grosari:sync-schedule-updated', onScheduleUpdated)
+      window.removeEventListener('grosari:sync-completed', onSyncCompleted)
       window.removeEventListener('grosari:local-mutation', onLocalMutation)
       window.removeEventListener('grosari:sale-completed', onLocalMutation)
       if (channel && typeof supabase?.removeChannel === 'function') {
@@ -311,28 +313,6 @@ export default function AppShell() {
         onSyncNow={syncEnabled ? () => runCloudSync({ manual: true }) : undefined}
         title={titles[location.pathname] || 'Workspace'}
       />
-      <div className="hidden border-b border-slate-200 bg-white/90 px-6 py-2 lg:block">
-        <nav aria-label="Quick module launcher" className="scrollbar-hide flex items-center gap-1.5 overflow-x-auto">
-          {visibleQuickModules.map((mod) => {
-            const Icon = mod.icon
-            const active = !mod.aliasFor && location.pathname === mod.path
-            return (
-              <NavLink
-                key={`${mod.label}:${mod.path}`}
-                to={mod.path}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
-                  active
-                    ? 'border-sari-700 bg-sari-700 text-white shadow-sm'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sari-300 hover:bg-sari-50 hover:text-sari-800'
-                }`}
-              >
-                <Icon size={14} className={active ? 'text-amber-300' : 'text-sari-700'} />
-                <span>{mod.label}</span>
-              </NavLink>
-            )
-          })}
-        </nav>
-      </div>
       <Outlet context={{ online, pending, syncState, syncError, lastSyncedAt, refreshPending: updatePending, runCloudSync }}/>
     </div>
     {moreOpen && <div className="fixed inset-0 z-40 bg-white lg:hidden">
@@ -344,9 +324,9 @@ export default function AppShell() {
           </div>
           <button onClick={() => setMoreOpen(false)} aria-label="Close navigation menu" className="rounded-xl bg-white/15 p-2 text-white hover:bg-white/25"><X size={20}/></button>
         </div>
-        <nav aria-label="More navigation" className="scrollbar-hide grid flex-1 auto-rows-min grid-cols-1 content-start gap-2 overflow-y-auto pb-2">{visibleMobileMoreItems.map((item) => { const Icon = item.icon; return <NavLink key={item.path} to={item.path} onClick={() => setMoreOpen(false)} className={({ isActive }) => `flex min-h-14 items-center gap-3 rounded-2xl border bg-white px-4 py-3 text-sm font-bold shadow-sm transition ${isActive ? 'border-sari-500 bg-sari-50 text-sari-800' : 'border-slate-200 text-slate-700 hover:bg-sari-50'}`}><span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-sari-50 text-sari-700"><Icon size={18}/></span><span>{item.label}</span></NavLink> })}</nav>
+        <nav aria-label="More navigation" className="scrollbar-hide grid flex-1 auto-rows-min grid-cols-1 content-start gap-2 overflow-y-auto pb-2">{visibleMobileMoreItems.map((item) => { const Icon = item.icon; return <NavLink key={item.path} to={item.path} onClick={() => setMoreOpen(false)} className={({ isActive }) => `flex min-h-14 items-center gap-3 rounded-2xl border px-4 py-3 text-sm font-bold shadow-sm transition ${isActive ? 'border-sari-700 bg-sari-700 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900'}`}>{({ isActive }) => <><span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${isActive ? 'bg-white/15 text-amber-300' : 'bg-slate-100 text-slate-400'}`}><Icon size={18}/></span><span>{item.label}</span></>}</NavLink> })}</nav>
       </section>
     </div>}
-    <nav style={{ gridTemplateColumns: `repeat(${visibleMobileItems.length + 1}, minmax(0, 1fr))` }} className="fixed inset-x-0 bottom-0 z-30 grid h-16 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.06)] lg:hidden" aria-label="Mobile navigation">{visibleMobileItems.map((item) => { const Icon = item.icon; return <NavLink key={item.path} to={item.path} onClick={() => setMoreOpen(false)} className={({ isActive }) => `flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-extrabold transition ${isActive ? 'text-sari-700' : 'text-slate-500'}`}>{({ isActive }) => <><span className={`grid h-7 w-11 place-items-center rounded-full transition ${isActive ? 'bg-sari-50 text-sari-700' : ''}`}><Icon size={19} strokeWidth={isActive ? 2.4 : 2}/></span><span>{item.label}</span></>}</NavLink> })}<button type="button" onClick={() => setMoreOpen((open) => !open)} aria-expanded={moreOpen} className={`flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-extrabold transition ${moreOpen || visibleMobileMoreItems.some((item) => item.path === location.pathname) ? 'text-sari-700' : 'text-slate-500'}`}><span className={`grid h-7 w-11 place-items-center rounded-full ${moreOpen || visibleMobileMoreItems.some((item) => item.path === location.pathname) ? 'bg-amber-100 text-amber-900' : ''}`}><MoreHorizontal size={19}/></span><span>More</span></button></nav>
+    <nav style={{ gridTemplateColumns: `repeat(${visibleMobileItems.length + 1}, minmax(0, 1fr))` }} className="fixed inset-x-0 bottom-0 z-30 grid h-16 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.06)] lg:hidden" aria-label="Mobile navigation">{visibleMobileItems.map((item) => { const Icon = item.icon; return <NavLink key={item.path} to={item.path} onClick={() => setMoreOpen(false)} className={({ isActive }) => `flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-extrabold transition ${isActive ? 'text-sari-700' : 'text-slate-600'}`}>{({ isActive }) => <><span className={`grid h-7 w-11 place-items-center rounded-full transition ${isActive ? 'bg-sari-700 text-amber-300 shadow-sm' : 'text-slate-400'}`}><Icon size={19} strokeWidth={isActive ? 2.4 : 2}/></span><span>{item.label}</span></>}</NavLink> })}<button type="button" onClick={() => setMoreOpen((open) => !open)} aria-expanded={moreOpen} className={`flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-extrabold transition ${moreOpen || visibleMobileMoreItems.some((item) => item.path === location.pathname) ? 'text-sari-700' : 'text-slate-600'}`}><span className={`grid h-7 w-11 place-items-center rounded-full transition ${moreOpen || visibleMobileMoreItems.some((item) => item.path === location.pathname) ? 'bg-sari-700 text-amber-300 shadow-sm' : 'text-slate-400'}`}><MoreHorizontal size={19}/></span><span>More</span></button></nav>
   </div>
 }

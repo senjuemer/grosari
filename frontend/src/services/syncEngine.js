@@ -25,9 +25,12 @@ function isDue(event, now, leaseMs = DEFAULT_LEASE_MS) {
 }
 
 function validateAcknowledgement(response, event) {
-  if (response?.status !== 'accepted' || response.operationId !== event.operationId || typeof response.serverSaleId !== 'string' || !response.serverSaleId || !Number.isFinite(Date.parse(response.acknowledgedAt))) throw syncError('INVALID_ACKNOWLEDGEMENT')
+  const normalizedServerSaleId = typeof response?.serverSaleId === 'number'
+    ? (Number.isSafeInteger(response.serverSaleId) && response.serverSaleId > 0 ? String(response.serverSaleId) : '')
+    : (typeof response?.serverSaleId === 'string' ? response.serverSaleId.trim() : '')
+  if (response?.status !== 'accepted' || response.operationId !== event.operationId || !normalizedServerSaleId || !Number.isFinite(Date.parse(response.acknowledgedAt))) throw syncError('INVALID_ACKNOWLEDGEMENT')
   if (event.hostedRequest && (response.totalCentavos !== event.payload.totalCentavos || !response.receiptNumber)) throw syncError('INVALID_ACKNOWLEDGEMENT')
-  return { status: 'applied', eventId: event.eventId, serverSaleId: response.serverSaleId, acknowledgedAt: response.acknowledgedAt, ...(response.totalCentavos !== undefined ? { totalCentavos: response.totalCentavos } : {}), ...(response.receiptNumber ? { serverReceiptNumber: response.receiptNumber } : {}), ...(response.stockVersions ? { stockVersions: response.stockVersions } : {}) }
+  return { status: 'applied', eventId: event.eventId, serverSaleId: normalizedServerSaleId, acknowledgedAt: response.acknowledgedAt, ...(response.totalCentavos !== undefined ? { totalCentavos: response.totalCentavos } : {}), ...(response.receiptNumber ? { serverReceiptNumber: response.receiptNumber } : {}), ...(response.stockVersions ? { stockVersions: response.stockVersions } : {}) }
 }
 
 async function claim(id, scope, now, leaseMs) {

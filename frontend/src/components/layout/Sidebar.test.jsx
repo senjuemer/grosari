@@ -20,19 +20,20 @@ describe('main navigation', () => {
       'Reports',
       'Dashboard',
       'Sales & Transactions',
-      'Customers',
       'Utang',
       'GCash Services',
+      'e-Load',
       'Expenses',
       'Settings',
     ])
+    expect(navigation.queryByText('Customers')).toBeNull()
     expect(navigation.queryByText('Features')).toBeNull()
     expect(navigation.queryByText('Terminal Devices')).toBeNull()
     expect(navigation.queryByText('Sync Center')).toBeNull()
     expect(navigation.queryByText('Integration Guide')).toBeNull()
   })
 
-  it('exposes Settings (My Profile) to cashiers while keeping admin-only modules hidden', () => {
+  it('exposes Settings (My Profile) and e-Load to cashiers while keeping admin-only modules hidden', () => {
     render(
       <MemoryRouter>
         <Sidebar collapsed={false} onToggle={() => {}} role="cashier" user={{ username: 'cash1' }} />
@@ -43,11 +44,12 @@ describe('main navigation', () => {
       'POS',
       'Dashboard',
       'Sales & Transactions',
-      'Customers',
       'Utang',
       'GCash Services',
+      'e-Load',
       'Settings',
     ])
+    expect(navigation.queryByText('Customers')).toBeNull()
     expect(screen.getByText(/@cash1 · Cashier/)).toBeTruthy()
   })
 })

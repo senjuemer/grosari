@@ -48,9 +48,9 @@ return <Suspense fallback={<RouteFallback />}><Routes>
       <Route path="/devices" element={<Navigate to="/settings" replace/>}/>
       <Route path="/employees" element={<Navigate to="/settings?section=staff" replace/>}/>
       <Route path="/guide" element={<Navigate to="/settings?section=integration-guide" replace/>}/>
-      <Route path="/customers" element={<LocalLedger type="customer"/>}/>
       <Route path="/utang" element={<LocalLedger type="utang"/>}/>
       <Route path="/gcash" element={<LocalLedger type="gcash"/>}/>
+      <Route path="/eload" element={<LocalLedger type="eload"/>}/>
       <Route path="/settings" element={<SettingsPage/>}/>
       <Route element={<AdminRoute/>}>
         <Route path="/expenses" element={<LocalLedger type="expense"/>}/>

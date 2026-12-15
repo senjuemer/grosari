@@ -183,9 +183,6 @@ export default function Login() {
           <h1 className="text-5xl font-black leading-tight xl:text-6xl">
             A simpler way to run your negosyo.
           </h1>
-          <p className="mt-6 max-w-lg text-lg leading-8 text-emerald-50/85">
-            Fast daily sign-in with your store username and password — works even when store Wi-Fi drops.
-          </p>
         </div>
         <p className="relative text-xs text-emerald-100/70">Secure access for your store team</p>
       </aside>

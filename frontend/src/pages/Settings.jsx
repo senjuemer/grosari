@@ -181,7 +181,7 @@ export default function SettingsPage() {
           {visibleSections.map((section) => {
             const Icon = section.icon
             const selected = activeSection === section.id
-            return <button key={section.id} type="button" role="tab" aria-selected={selected} onClick={() => selectSection(section.id)} className={`flex min-h-12 items-center gap-2.5 rounded-xl px-3.5 text-left text-xs font-bold transition sm:text-sm ${selected ? 'bg-sari-700 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-700 hover:border-sari-300 hover:bg-sari-50 hover:text-sari-800'}`}><Icon size={17} className={`shrink-0 ${selected ? 'text-amber-300' : 'text-sari-700'}`} /><span>{section.label}</span></button>
+            return <button key={section.id} type="button" role="tab" aria-selected={selected} onClick={() => selectSection(section.id)} className={`flex min-h-12 items-center gap-2.5 rounded-xl px-3.5 text-left text-xs font-bold transition sm:text-sm ${selected ? 'bg-sari-700 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900'}`}><Icon size={17} className={`shrink-0 ${selected ? 'text-amber-300' : 'text-slate-400'}`} /><span>{section.label}</span></button>
           })}
         </nav>
 

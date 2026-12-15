@@ -1,4 +1,4 @@
-import { BarChart3, CircleDollarSign, ContactRound, CreditCard, LayoutDashboard, Package, PanelLeftClose, PanelLeftOpen, ReceiptText, Settings, ShoppingBasket, WalletCards } from 'lucide-react'
+import { BarChart3, CircleDollarSign, CreditCard, LayoutDashboard, Package, PanelLeftClose, PanelLeftOpen, ReceiptText, Settings, ShoppingBasket, Smartphone, WalletCards } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router-dom'
 import { formatFullName } from '../../utils/name'
 
@@ -8,9 +8,9 @@ export const MAIN_NAV_ITEMS = [
   { label: 'Reports', icon: BarChart3, path: '/reports', adminOnly: true },
   { label: 'Dashboard', icon: LayoutDashboard, path: '/dashboard' },
   { label: 'Sales & Transactions', icon: ReceiptText, path: '/sales' },
-  { label: 'Customers', icon: ContactRound, path: '/customers' },
   { label: 'Utang', icon: WalletCards, path: '/utang' },
   { label: 'GCash Services', icon: CircleDollarSign, path: '/gcash' },
+  { label: 'e-Load', icon: Smartphone, path: '/eload' },
   { label: 'Expenses', icon: CreditCard, path: '/expenses', adminOnly: true },
   { label: 'Settings', icon: Settings, path: '/settings' },
 ]
@@ -42,12 +42,11 @@ export default function Sidebar({ collapsed, onToggle, role, profile = null, use
                 key={item.path}
                 to={item.path}
                 title={collapsed ? item.label : undefined}
-                className={({ isActive }) => `relative flex w-full items-center rounded-xl py-2.5 text-sm font-semibold transition ${collapsed ? 'justify-center px-2.5' : 'gap-3 px-3'} ${isActive ? 'border border-emerald-200/80 bg-sari-50 font-bold text-sari-800 shadow-sm' : 'border border-transparent text-slate-600 hover:bg-slate-50 hover:text-slate-900'}`}
+                className={({ isActive }) => `relative flex w-full items-center rounded-xl py-2.5 text-sm transition ${collapsed ? 'justify-center px-2.5' : 'gap-3 px-3'} ${isActive ? 'bg-sari-700 font-bold text-white shadow-sm' : 'font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900'}`}
               >
                 {({ isActive }) => (
                   <>
-                    {isActive && <span className="absolute -left-3 h-7 w-1 rounded-r-full bg-amber-400" />}
-                    <Icon size={19} strokeWidth={isActive ? 2.3 : 1.9} className={isActive ? 'text-sari-700' : 'text-slate-500'} />
+                    <Icon size={19} strokeWidth={isActive ? 2.3 : 1.9} className={`shrink-0 ${isActive ? 'text-amber-300' : 'text-slate-400'}`} />
                     {!collapsed && <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>}
                   </>
                 )}

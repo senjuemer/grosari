@@ -57,7 +57,7 @@ describe('Username, password & security question owner sign-up page', () => {
     expect(screen.getByLabelText(/^Security Question/i)).toBeTruthy()
     expect(screen.getByLabelText(/^Security Answer/i).type).toBe('password')
     expect(screen.getByLabelText(/^Security Answer/i).className).toContain('text-base')
-    expect(screen.getByText(/Used to reset your password if you forget it — no email needed/i)).toBeTruthy()
+    expect(screen.getByText(/Used to recover your password\./i)).toBeTruthy()
 
     fireEvent.change(screen.getByLabelText('Store Name'), { target: { value: 'Tindahan Local' } })
     fireEvent.change(screen.getByLabelText('First Name'), { target: { value: 'Maria' } })

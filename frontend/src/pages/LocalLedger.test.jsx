@@ -14,8 +14,8 @@ vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user }) }))
 vi.mock('../services/cloudLedgers', () => ({
   loadMergedLedgerRecords,
   removeLocalUnsyncedRecord: vi.fn(),
-  saveStoreCustomer: vi.fn(),
   saveStoreExpense: vi.fn(),
+  saveStoreEload: vi.fn(),
 }))
 vi.mock('../services/sync', () => ({ isHostedSyncEnabled: () => false }))
 
@@ -27,11 +27,12 @@ describe('LocalLedger local-only labels', () => {
     vi.clearAllMocks()
   })
 
-  it('identifies customer records as browser-local instead of implying cross-device sharing or pending sync', async () => {
+  it('identifies expense records as browser-local instead of implying cross-device sharing or pending sync', async () => {
     loadMergedLedgerRecords.mockResolvedValue([{
       id: 1,
-      name: 'Test customer',
-      contact: '09171234567',
+      name: 'Electric bill',
+      kind: 'Utilities',
+      amountCentavos: 150000,
       createdAt: '2026-12-13T10:00:00.000Z',
       source: 'local',
       syncStatus: 'PENDING_SYNC',
@@ -39,13 +40,24 @@ describe('LocalLedger local-only labels', () => {
 
     render(
       <MemoryRouter>
-        <LocalLedger type="customer" />
+        <LocalLedger type="expense" />
       </MemoryRouter>,
     )
 
-    expect(await screen.findByText('Test customer')).toBeTruthy()
-    expect(screen.getByText('Customer records are stored in this browser profile and are not shared with other devices.')).toBeTruthy()
+    expect(await screen.findByText('Electric bill')).toBeTruthy()
+    expect(screen.getByText('Expense records are stored in this browser profile and are not shared with other devices.')).toBeTruthy()
     expect(screen.getByText('Local only')).toBeTruthy()
     expect(screen.queryByText('Pending sync')).toBeNull()
+  })
+
+  it('renders dedicated e-Load Services screen for type="eload"', async () => {
+    loadMergedLedgerRecords.mockResolvedValue([])
+    render(
+      <MemoryRouter>
+        <LocalLedger type="eload" />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByRole('heading', { name: 'e-Load Services' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Record e-Load' })).toBeTruthy()
   })
 })

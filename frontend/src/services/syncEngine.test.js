@@ -428,3 +428,107 @@ it('resolves temporary offline product UUIDs by barcode/name to server BIGINT ID
   expect(completeSalePayloads[0].receipt_number).toBe('R-20261214-PANCIT')
   expect((await db.pendingSync.get(opUuid)).status).toBe(OUTBOX_STATUS.SYNCED)
 })
+
+it('accepts numeric BIGINT sale_id and recovers queued legacy sales stuck on INVALID_ACKNOWLEDGEMENT', async () => {
+  localStorage.clear()
+  const ownerUser = { id: '11111111-1111-4111-8111-111111111119', storeId: '22222222-1111-4111-8111-111111111119', storeRole: 'owner' }
+  const deviceUuid = '33333333-1111-4111-8111-111111111119'
+  const serverProductId = '702'
+  const opUuid = '47fd4c64-1111-4111-8111-111111111119'
+  const saleUuid = '2f99bb2e-1111-4111-8111-111111111119'
+  const snapshotUuid = '88888888-1111-4111-8111-111111111119'
+
+  await db.storeProducts.put({
+    id: serverProductId,
+    serverVariantId: serverProductId,
+    catalogProductId: 702,
+    storeId: ownerUser.storeId,
+    name: 'Bear Brand 33g',
+    baseUnit: 'sachet',
+    stockBase: 20,
+    stockVersion: 0,
+    units: [{ id: serverProductId, serverUnitId: serverProductId, serverVariantId: serverProductId, label: 'Sachet', factor: 1, priceCentavos: 1200 }],
+  })
+
+  await db.pendingSync.put({
+    id: opUuid,
+    eventId: opUuid,
+    operationId: opUuid,
+    clientSaleId: saleUuid,
+    saleId: saleUuid,
+    storeId: ownerUser.storeId,
+    userId: ownerUser.id,
+    scopeKey: `${ownerUser.storeId}:${ownerUser.id}`,
+    deviceId: deviceUuid,
+    createdAt: '2026-12-14T11:51:50.000Z',
+    status: OUTBOX_STATUS.FAILED_REVIEW,
+    attempts: 2,
+    manualReviewRequired: true,
+    lastErrorCode: 'INVALID_ACKNOWLEDGEMENT',
+    lastErrorClass: 'permanent',
+    payload: {
+      id: saleUuid,
+      storeId: ownerUser.storeId,
+      userId: ownerUser.id,
+      createdAt: '2026-12-14T11:51:50.000Z',
+      paymentMethod: 'Cash',
+      subtotalCentavos: 2400,
+      discountCentavos: 0,
+      totalCentavos: 2400,
+      amountReceivedCentavos: 5000,
+      changeCentavos: 2600,
+      items: [{
+        key: '1',
+        productId: serverProductId,
+        unitId: serverProductId,
+        name: 'Bear Brand 33g',
+        unit: 'sachet',
+        quantity: 2,
+        conversionFactor: 1,
+        unitPriceCentavos: 1200,
+        subtotalCentavos: 2400,
+      }],
+    },
+  })
+
+  const recovered = await repairAndRecoverOutboxOperations(ownerUser)
+  expect(recovered).toBe(1)
+
+  const mockClient = {
+    auth: {
+      getSession: vi.fn(async () => ({ data: { session: { access_token: 'tok-owner', user: { id: ownerUser.id } } }, error: null })),
+      getUser: vi.fn(async () => ({ data: { user: { id: ownerUser.id } }, error: null })),
+    },
+    rpc: vi.fn(async (name, args) => {
+      if (name === 'register_store_device') return { data: deviceUuid, error: null }
+      if (name === 'assert_store_device') return { data: { store_id: ownerUser.storeId, user_id: ownerUser.id, device_id: deviceUuid, role: 'owner', status: 'active' }, error: null }
+      if (name === 'complete_sale') {
+        return {
+          data: {
+            status: 'applied',
+            sale_id: 9503,
+            receipt_number: args.payload.receipt_number,
+            total: '24.00',
+            deduplicated: true,
+          },
+          error: null,
+        }
+      }
+      if (name === 'begin_store_sync_snapshot') return { data: snapshotUuid, error: null }
+      if (name === 'read_store_sync_snapshot') {
+        const rows = args.section === 'products'
+          ? [{ id: serverProductId, catalogProductId: 702, storeId: ownerUser.storeId, name: 'Bear Brand 33g', stockBase: 18, stockVersion: 0, units: [{ id: serverProductId, serverUnitId: serverProductId, serverVariantId: serverProductId, label: 'Sachet', factor: 1, priceCentavos: 1200 }] }]
+          : args.section === 'transactions'
+            ? [{ id: '9503', storeId: ownerUser.storeId, operationId: opUuid, actorId: ownerUser.id, createdAt: '2026-12-14T11:51:50.000Z', receiptNumber: args.payload?.receipt_number || 'R-20261214-LEGACY', paymentMethod: 'cash', subtotalCentavos: 2400, discountCentavos: 0, totalCentavos: 2400, amountReceivedCentavos: 5000, changeCentavos: 2600, items: [{ key: '1', productId: serverProductId, unitId: serverProductId, name: 'Bear Brand 33g', unitLabel: 'Sachet', quantity: 2, conversionFactor: 1, unitPriceCentavos: 1200, subtotalCentavos: 2400 }] }]
+            : [opUuid]
+        return { data: { snapshotId: snapshotUuid, storeId: ownerUser.storeId, section: args.section, offset: 0, rows, nextOffset: null }, error: null }
+      }
+      throw new Error(`Unexpected RPC ${name}`)
+    }),
+  }
+
+  const outcome = await syncService.sync(ownerUser, { client: mockClient, allowHosted: true, manual: true })
+  expect(outcome).toMatchObject({ state: 'synced', synced: 1, pending: 0 })
+  expect(outcome.errorCode).toBeUndefined()
+  expect((await db.pendingSync.get(opUuid)).status).toBe(OUTBOX_STATUS.SYNCED)
+})

@@ -74,7 +74,22 @@ const RECOVERABLE_OUTBOX_ERROR_CODES = new Set([
   'UNIT_MAPPING_CONFLICT',
   'PRODUCT_NOT_MATCHED',
   'PRODUCT_UNAVAILABLE',
+  'INVALID_ACKNOWLEDGEMENT',
+  'INVALID_PAYLOAD',
+  'OPERATION_PAYLOAD_CONFLICT',
 ])
+
+export function clearSyncDiagnostics(user) {
+  if (!user?.id || !user?.storeId) return null
+  const scope = getLocalScope(user)
+  return saveSyncDiagnostics(scope, {
+    lastStatus: 'synced',
+    lastErrorCode: null,
+    lastErrorPhase: null,
+    lastErrorMessage: null,
+    phases: { upload: 'ok', download: 'ok', reconcile: 'ok', settings: 'ok' },
+  })
+}
 
 /**
  * Automatically repairs queued sales stuck in FAILED_REVIEW / permanent / wake-up errors
@@ -195,7 +210,12 @@ export async function repairAndRecoverOutboxOperations(user) {
         return Boolean(resolved && String(resolved.id) !== String(line?.productId ?? ''))
       })
 
-      if (!isUnitError && !isPermanentRecoverable && !isFailedReviewRecoverable && !isRetryRecoverable && !isConflictRecoverable && !hasMissingItemUnit && !hasUnmappedTempId) {
+      const hasMissingReceiptOrMethod = Boolean(
+        event.payload
+        && (!event.payload.receiptNumber || !['cash', 'gcash'].includes(String(event.payload.paymentMethod || '').toLowerCase())),
+      )
+
+      if (!isUnitError && !isPermanentRecoverable && !isFailedReviewRecoverable && !isRetryRecoverable && !isConflictRecoverable && !hasMissingItemUnit && !hasUnmappedTempId && !hasMissingReceiptOrMethod) {
         continue
       }
 
@@ -236,13 +256,20 @@ export async function repairAndRecoverOutboxOperations(user) {
       const createdAtIso = event.payload?.createdAt && Number.isFinite(Date.parse(event.payload.createdAt))
         ? new Date(event.payload.createdAt).toISOString()
         : (event.createdAt && Number.isFinite(Date.parse(event.createdAt)) ? new Date(event.createdAt).toISOString() : new Date().toISOString())
-      const shouldResetStatus = isUnitError || isPermanentRecoverable || isFailedReviewRecoverable || isRetryRecoverable || isConflictRecoverable || hasUnmappedTempId
+      const normalizedPaymentMethod = String(event.payload?.paymentMethod || 'cash').toLowerCase() === 'gcash' ? 'gcash' : 'cash'
+      const fallbackReceiptNumber = `R-${createdAtIso.slice(0, 10).replaceAll('-', '')}-${String(event.operationId || event.id || 'LEGACY').replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`
+      const resolvedReceiptNumber = typeof event.payload?.receiptNumber === 'string' && event.payload.receiptNumber.trim()
+        ? event.payload.receiptNumber.trim()
+        : fallbackReceiptNumber
+      const shouldResetStatus = isUnitError || isPermanentRecoverable || isFailedReviewRecoverable || isRetryRecoverable || isConflictRecoverable || hasUnmappedTempId || hasMissingReceiptOrMethod
       const updatedEvent = {
         ...event,
         payload: event.payload
           ? {
               ...event.payload,
               items,
+              paymentMethod: normalizedPaymentMethod,
+              receiptNumber: resolvedReceiptNumber,
               createdAt: createdAtIso,
               subtotalCentavos: Number.isFinite(Number(event.payload.subtotalCentavos)) ? Math.round(Number(event.payload.subtotalCentavos)) : 0,
               discountCentavos: Number.isFinite(Number(event.payload.discountCentavos)) ? Math.round(Number(event.payload.discountCentavos)) : 0,
@@ -251,7 +278,7 @@ export async function repairAndRecoverOutboxOperations(user) {
               changeCentavos: Number.isFinite(Number(event.payload.changeCentavos)) ? Math.round(Number(event.payload.changeCentavos)) : 0,
             }
           : event.payload,
-        ...(isUnitError || isPermanentRecoverable || hasUnmappedTempId ? { hostedRequest: undefined } : {}),
+        ...(isUnitError || isPermanentRecoverable || isRecoverableCode || hasUnmappedTempId ? { hostedRequest: undefined } : {}),
         ...(shouldResetStatus
           ? {
               status: OUTBOX_STATUS.READY_FOR_SYNC,

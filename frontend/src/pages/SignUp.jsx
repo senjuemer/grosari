@@ -189,7 +189,7 @@ export default function SignUp() {
         <div className="mb-6">
           <h1 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Create your store account</h1>
           <p className="mt-1.5 text-sm leading-6 text-slate-500">
-            Set up your store with a username, password, and security question — no email or SMS needed.
+            Set up your store with a username, password, and security question.
           </p>
         </div>
 
@@ -337,7 +337,7 @@ export default function SignUp() {
                 />
               </span>
               <span className={`mt-1 block text-xs ${usernameValid ? 'text-slate-500' : 'font-semibold text-rose-600'}`}>
-                3–12 English letters and numbers only.{trimmedUsername ? ` Handle: @${trimmedUsername.toLowerCase()}` : ''}
+                3–12 characters (letters &amp; numbers).{trimmedUsername ? ` Handle: @${trimmedUsername.toLowerCase()}` : ''}
               </span>
             </label>
 
@@ -366,7 +366,7 @@ export default function SignUp() {
                 </button>
               </span>
               <span className={`mt-1 block text-xs ${passwordValid ? 'text-slate-500' : 'font-semibold text-rose-600'}`}>
-                Combine English letters and numbers (minimum 6 characters).
+                6+ characters with letters and numbers.
               </span>
             </label>
 
@@ -462,7 +462,7 @@ export default function SignUp() {
             )}
 
             <p className="text-xs text-slate-500 sm:col-span-2">
-              Used to reset your password if you forget it — no email needed.
+              Used to recover your password.
             </p>
           </div>
 
