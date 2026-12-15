@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import AppShell from './AppShell'
 
@@ -36,20 +36,12 @@ vi.mock('../../services/sync', () => ({
   },
 }))
 
-vi.mock('../../services/syncSchedule', () => ({
-  getStoreSyncSchedule: () => ({ enabled: true, intervalMinutes: 10 }),
-  fetchStoreSyncSchedule: vi.fn(async () => ({ enabled: true, intervalMinutes: 10 })),
+vi.mock('../../services/storeProfile', () => ({
+  useStoreProfile: () => ({ storeName: 'Test Store' }),
 }))
 
 vi.mock('../../services/avatarStorage', () => ({
   useUserProfile: () => ({ firstName: 'Ana', lastName: 'Santos', avatarUrl: null }),
-}))
-
-vi.mock('../../services/storeProfile', () => ({
-  useStoreProfile: () => ({ storeName: 'Test Store' }),
-  applyRealtimeStoreProfileUpdate: vi.fn(async () => {}),
-  fetchAndCacheActorProfile: vi.fn(async () => {}),
-  fetchAndCacheCloudStoreProfile: vi.fn(async () => {}),
 }))
 
 vi.mock('../../services/notifications', () => ({
@@ -60,23 +52,19 @@ vi.mock('../../services/notifications', () => ({
   clearAllNotifications: vi.fn(async () => {}),
 }))
 
-vi.mock('../../services/supabase', () => ({
-  supabase: { isLocalStub: true },
-}))
-
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
 })
 
-describe('AppShell sync loop and re-entrancy guard', () => {
-  it('throttles grosari:remote-sync dispatches and avoids cascading loops on rapid local mutations', async () => {
+describe('AppShell manual sync and fixed navigation layout', () => {
+  it('runs synchronization only on manual click, renders fixed desktop sidebar without profile/collapse footer, and centers POS in 5-slot mobile nav', async () => {
     const remoteSyncEvents = []
     const onRemote = (ev) => remoteSyncEvents.push(ev.detail)
     window.addEventListener('grosari:remote-sync', onRemote)
 
     try {
-      render(
+      const { container } = render(
         <MemoryRouter initialEntries={['/pos']}>
           <Routes>
             <Route element={<AppShell />}>
@@ -86,18 +74,29 @@ describe('AppShell sync loop and re-entrancy guard', () => {
         </MemoryRouter>,
       )
 
+      const desktopNav = container.querySelector('aside')
+      expect(desktopNav.className).toContain('lg:fixed')
+      expect(desktopNav.className).toContain('lg:w-[248px]')
+      expect(screen.queryByRole('button', { name: /Collapse sidebar/i })).toBeNull()
+
+      const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' })
+      expect(Array.from(mobileNav.children).map((el) => el.textContent.trim())).toEqual([
+        'Dashboard',
+        'Inventory',
+        'POS',
+        'Utang',
+        'More',
+      ])
+
+      window.dispatchEvent(new CustomEvent('grosari:local-mutation'))
+      window.dispatchEvent(new CustomEvent('grosari:sale-completed'))
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect(mockSync).toHaveBeenCalledTimes(0)
+      expect(remoteSyncEvents.length).toBe(0)
+
+      fireEvent.click(screen.getByRole('button', { name: /Synchronize now/i }))
       await waitFor(() => expect(mockSync).toHaveBeenCalledTimes(1))
-      const countAfterMount = remoteSyncEvents.length
-      expect(countAfterMount).toBeLessThanOrEqual(1)
-
-      // Burst local mutations within cooldown should coalesce without triggering sync cascade
-      window.dispatchEvent(new CustomEvent('grosari:local-mutation'))
-      window.dispatchEvent(new CustomEvent('grosari:local-mutation'))
-      window.dispatchEvent(new CustomEvent('grosari:local-mutation'))
-
-      await new Promise((resolve) => setTimeout(resolve, 1400))
-      expect(mockSync).toHaveBeenCalledTimes(1)
-      expect(remoteSyncEvents.length).toBeLessThanOrEqual(1)
+      await waitFor(() => expect(remoteSyncEvents.length).toBe(1))
     } finally {
       window.removeEventListener('grosari:remote-sync', onRemote)
     }

@@ -409,6 +409,7 @@ export function createSyncRouter({
               gcashReference: payload.reference || payload.gcash_reference || null,
               receiptNumber: payload.receipt_number || payload.receiptNumber || null,
               utangCustomer: payload.utang || null,
+              allowNegativeStockOnSync: true,
               now: payload.occurred_at || payload.sold_at || payload.created_at || new Date(),
             }
             const outcome = client?.isMysql10Table

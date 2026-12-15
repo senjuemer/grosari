@@ -74,7 +74,12 @@ export function normalizeProductUnit(rawUnit, fallbackUnit = 'piece', _depth = 0
 
 export const findUnit = (product, unitId) => product.units.find((unit) => unit.id === unitId)
 export const lineSubtotal = (line) => {
-  const unitPrice = Number(line?.unitPriceCentavos)
+  const rawUnitPrice = Number(
+    line?.unitPriceCentavos
+    ?? line?.priceCentavos
+    ?? (line?.unitPrice != null ? Math.round(Number(line.unitPrice) * 100) : NaN),
+  )
+  const unitPrice = Number.isFinite(rawUnitPrice) ? Math.round(rawUnitPrice) : NaN
   const qtyMilli = toMilli(line?.quantity ?? 0)
   if (!Number.isSafeInteger(unitPrice) || unitPrice < 0 || !Number.isFinite(qtyMilli) || qtyMilli <= 0) return 0
   return Number((BigInt(unitPrice) * BigInt(qtyMilli) + 500n) / 1000n)

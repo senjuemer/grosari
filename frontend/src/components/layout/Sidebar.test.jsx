@@ -7,10 +7,10 @@ import Sidebar from './Sidebar'
 describe('main navigation', () => {
   afterEach(cleanup)
 
-  it('renders the ten owner modules in the requested order without feature subgroups', () => {
+  it('renders the ten owner modules in the requested order without feature subgroups or profile footer card', () => {
     render(
       <MemoryRouter>
-        <Sidebar collapsed={false} onToggle={() => {}} role="admin" />
+        <Sidebar role="admin" />
       </MemoryRouter>,
     )
     const navigation = within(screen.getByRole('navigation', { name: 'Main navigation' }))
@@ -31,12 +31,13 @@ describe('main navigation', () => {
     expect(navigation.queryByText('Terminal Devices')).toBeNull()
     expect(navigation.queryByText('Sync Center')).toBeNull()
     expect(navigation.queryByText('Integration Guide')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Collapse sidebar/i })).toBeNull()
   })
 
   it('exposes Settings (My Profile) and e-Load to cashiers while keeping admin-only modules hidden', () => {
     render(
       <MemoryRouter>
-        <Sidebar collapsed={false} onToggle={() => {}} role="cashier" user={{ username: 'cash1' }} />
+        <Sidebar role="cashier" />
       </MemoryRouter>,
     )
     const navigation = within(screen.getByRole('navigation', { name: 'Main navigation' }))
@@ -50,6 +51,5 @@ describe('main navigation', () => {
       'Settings',
     ])
     expect(navigation.queryByText('Customers')).toBeNull()
-    expect(screen.getByText(/@cash1 · Cashier/)).toBeTruthy()
   })
 })

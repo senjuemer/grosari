@@ -240,4 +240,41 @@ describe('POSContext + ProductCard + CartSheet stock enforcement', () => {
     expect(screen.queryByText('1 in cart')).toBeNull()
     expect((await loadCart(testUser)).items).toEqual([])
   }, 15000)
+
+  it('updates mobile floating cart bar count and peso total immediately (5 x ₱15.00 = ₱75.00)', async () => {
+    await putStoreCatalogRecord({
+      id: 'p-kopiko',
+      name: 'KOPIKO Blanca',
+      sku: 'KPK-1',
+      barcode: '4800001',
+      category: 'Beverages',
+      baseUnit: 'pack',
+      stockBase: 10,
+      reorderLevel: 5,
+      units: [{ id: 'u-1', label: 'Pack', factor: 1, allowFraction: false, priceCentavos: 1500 }],
+    }, testUser)
+
+    render(
+      <MemoryRouter>
+        <POSProvider>
+          <POS />
+        </POSProvider>
+      </MemoryRouter>,
+    )
+
+    const addBtn = await screen.findByRole('button', { name: 'Add KOPIKO Blanca to cart' }, { timeout: 4000 })
+    const mobileBar = screen.getByTestId('mobile-cart-bar')
+    expect(within(mobileBar).getByTestId('mobile-cart-total').textContent).toBe('₱0.00')
+
+    for (let i = 0; i < 5; i++) {
+      fireEvent.click(addBtn)
+    }
+
+    await waitFor(() => {
+      expect(within(mobileBar).getByTestId('mobile-cart-total').textContent).toBe('₱75.00')
+    })
+    expect(within(mobileBar).getByText('5 Items')).toBeTruthy()
+    expect(mobileBar.getAttribute('aria-label')).toBe('View cart (5 items, ₱75.00)')
+    expect(screen.getByRole('button', { name: /COMPLETE SALE · ₱75\.00/i })).toBeTruthy()
+  }, 15000)
 })

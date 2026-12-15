@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { BookOpen, CircleUserRound, Cloud, LoaderCircle, Save, Store, UsersRound } from 'lucide-react'
+import { CircleUserRound, Cloud, LoaderCircle, Save, Store, UsersRound } from 'lucide-react'
 import PageHeader from '../components/common/PageHeader'
 import GcashQrSettings from '../components/settings/GcashQrSettings'
 import MyProfileSettings from '../components/settings/MyProfileSettings'
 import StaffManagement from '../components/settings/StaffManagement'
-import IntegrationGuide from './IntegrationGuide'
 import SyncCenter from './SyncCenter'
 import { useAuth } from '../context/AuthContext'
 import { updateLocalOwnerProfile } from '../services/mobilePinAuth'
@@ -18,7 +17,6 @@ const sections = [
   { id: 'store', label: 'Store', icon: Store },
   { id: 'staff', label: 'Staff', icon: UsersRound },
   { id: 'sync-center', label: 'Sync Center', icon: Cloud },
-  { id: 'integration-guide', label: 'Integration Guide', icon: BookOpen },
 ]
 
 const fieldClass = 'mt-2 min-h-12 w-full rounded-xl border border-slate-200 px-4 text-base font-normal outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm'
@@ -190,7 +188,6 @@ export default function SettingsPage() {
           {isOwner && activeSection === 'store' && <StoreSettings user={user} updateOfflineUserProfile={updateOfflineUserProfile} />}
           {isOwner && activeSection === 'staff' && <StaffManagement />}
           {isOwner && activeSection === 'sync-center' && <SyncCenter embedded />}
-          {isOwner && activeSection === 'integration-guide' && <IntegrationGuide embedded />}
         </div>
       </div>
     </main>

@@ -42,7 +42,6 @@ vi.mock('../components/settings/MyProfileSettings', () => ({ default: () => <div
 vi.mock('../components/settings/StaffManagement', () => ({ default: () => <div>Local staff section</div> }))
 vi.mock('../components/settings/GcashQrSettings', () => ({ default: () => <div>GCash payment configuration</div> }))
 vi.mock('./SyncCenter', () => ({ default: () => <div>Local sync status section</div> }))
-vi.mock('./IntegrationGuide', () => ({ default: () => <div>Integration reference section</div> }))
 
 function renderSettings(initialPath = '/settings') {
   return render(<MemoryRouter initialEntries={[initialPath]}><SettingsPage /></MemoryRouter>)
@@ -71,14 +70,13 @@ describe('Settings sections', () => {
     user.username = undefined
   })
 
-  it('organizes Settings into the five requested sections and defaults to Profile', () => {
+  it('organizes Settings into the four requested sections and defaults to Profile', () => {
     renderSettings()
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
       'Profile',
       'Store',
       'Staff',
       'Sync Center',
-      'Integration Guide',
     ])
     expect(screen.getByRole('tablist', { name: 'Settings sections' }).getAttribute('aria-orientation')).toBe('vertical')
     expect(screen.getByRole('tablist', { name: 'Settings sections' }).className).toContain('flex-col')
@@ -137,13 +135,12 @@ describe('Settings sections', () => {
     user.username = undefined
   })
 
-  it('provides local Staff, Sync Center, and Integration Guide content only within Settings', () => {
+  it('provides local Staff and Sync Center content within Settings without Integration Guide', () => {
     renderSettings('/settings?section=staff')
     expect(screen.getByText('Local staff section')).toBeTruthy()
     fireEvent.click(screen.getByRole('tab', { name: 'Sync Center' }))
     expect(screen.getByText('Local sync status section')).toBeTruthy()
-    fireEvent.click(screen.getByRole('tab', { name: 'Integration Guide' }))
-    expect(screen.getByText('Integration reference section')).toBeTruthy()
+    expect(screen.queryByRole('tab', { name: 'Integration Guide' })).toBeNull()
   })
 
   it('restricts cashier Settings view exclusively to My Profile', () => {

@@ -181,6 +181,10 @@ export function POSProvider({ children }) {
     const key = `${liveProduct.id}:${unit.id}`
     const existing = current.items.find((item) => item.key === key)
     const nextQuantity = Math.round(((existing?.quantity || 0) + validation.normalizedAdd) * 1000) / 1000
+    const resolvedUnitPriceCentavos = Math.max(
+      0,
+      Math.round(Number(unit.priceCentavos ?? unit.price ?? (unit.selling_price != null ? Number(unit.selling_price) * 100 : 0))) || 0,
+    )
     const line = {
       key,
       productId: liveProduct.id,
@@ -189,7 +193,7 @@ export function POSProvider({ children }) {
       image: liveProduct.image,
       unitId: unit.id,
       unitLabel: unit.label,
-      unitPriceCentavos: unit.priceCentavos,
+      unitPriceCentavos: resolvedUnitPriceCentavos,
       conversionFactor: unit.factor,
       allowFraction: unit.allowFraction,
       quantityStep: 1,
@@ -268,6 +272,10 @@ export function POSProvider({ children }) {
       setNotice({ type: 'error', text: validation.message })
       return validation
     }
+    const resolvedUnitPriceCentavos = Math.max(
+      0,
+      Math.round(Number(unit.priceCentavos ?? unit.price ?? (unit.selling_price != null ? Number(unit.selling_price) * 100 : 0))) || 0,
+    )
     updateCart({
       ...current,
       items: current.items.map((item) =>
@@ -277,7 +285,7 @@ export function POSProvider({ children }) {
             key: newKey,
             unitId,
             unitLabel: unit.label,
-            unitPriceCentavos: unit.priceCentavos,
+            unitPriceCentavos: resolvedUnitPriceCentavos,
             conversionFactor: unit.factor,
             allowFraction: unit.allowFraction,
             quantityStep: 1,
@@ -337,7 +345,7 @@ export function POSProvider({ children }) {
         cartValidation,
         subtotal,
         discount,
-        total: subtotal - discount,
+        total: Math.max(0, subtotal - discount),
         itemCount,
       }}
     >

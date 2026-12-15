@@ -77,7 +77,7 @@ describe('SyncCenter', () => {
     expect(screen.getByRole('button', { name: /Retry synchronization/i })).toBeTruthy()
   })
 
-  it('hides Local MySQL Mirror Sync in hosted cloud mode and validates 10m to 24h Scheduled Auto-Sync intervals', async () => {
+  it('hides Local MySQL Mirror Sync in hosted cloud mode and uses manual-only Sync without Scheduled Auto-Sync controls', async () => {
     vi.stubEnv('VITE_API_BASE_URL', 'https://grosari-backend.onrender.com')
     vi.stubGlobal('fetch', vi.fn(async (url) => {
       if (String(url).includes('/api/sync/status')) {
@@ -86,10 +86,7 @@ describe('SyncCenter', () => {
           json: async () => ({ isLocalDesktopMysqlEnv: false, mysqlMirrorEnabled: false }),
         }
       }
-      return {
-        ok: true,
-        json: async () => ({ enabled: true, intervalMinutes: 10 }),
-      }
+      return { ok: true, json: async () => ({}) }
     }))
 
     render(
@@ -98,20 +95,9 @@ describe('SyncCenter', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByRole('heading', { name: /Scheduled Auto-Sync/i })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: /Sync Now/i })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: /Scheduled Auto-Sync/i })).toBeNull()
     expect(screen.queryByRole('heading', { name: /Local MySQL Mirror Sync/i })).toBeNull()
-
-    const valInput = screen.getByLabelText('Sync interval value')
-    const unitSelect = screen.getByLabelText('Sync interval unit')
-    fireEvent.change(unitSelect, { target: { value: 'minutes' } })
-    fireEvent.change(valInput, { target: { value: '5' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save Schedule' }))
-    expect(await screen.findByRole('alert')).toBeTruthy()
-
-    fireEvent.change(unitSelect, { target: { value: 'hours' } })
-    fireEvent.change(valInput, { target: { value: '6' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save Schedule' }))
-    await waitFor(() => expect(screen.getByText(/Every 6 hours/i)).toBeTruthy())
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   })

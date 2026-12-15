@@ -430,6 +430,7 @@ export async function executeMysqlPosCheckout(poolOrConn, {
   receiptNumber = null,
   utangCustomer = null,
   syncStatus = 'pending',
+  allowNegativeStockOnSync = false,
   now = new Date(),
 }) {
   if (!Array.isArray(items) || items.length === 0) {
@@ -502,7 +503,7 @@ export async function executeMysqlPosCheckout(poolOrConn, {
       const nextDeduction = roundQty(prevDeduction + baseQuantity)
       const inv = inventoryByProductId.get(String(pid))
       const currentStock = Number(inv?.quantity ?? 0)
-      if (nextDeduction > currentStock) {
+      if (!allowNegativeStockOnSync && nextDeduction > currentStock) {
         throw Object.assign(new Error('STOCK_CONFLICT'), { code: 'STOCK_CONFLICT' })
       }
       pendingDeductions.set(String(pid), nextDeduction)

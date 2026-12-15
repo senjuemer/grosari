@@ -336,6 +336,7 @@ export async function executePosCheckout(client, {
   gcashReference = null,
   receiptNumber = null,
   utangCustomer = null,
+  allowNegativeStockOnSync = false,
   now = new Date(),
 }) {
   if (!Array.isArray(items) || items.length === 0) {
@@ -486,7 +487,7 @@ export async function executePosCheckout(client, {
     const nextDeduction = roundQty(prevDeduction + baseQuantity)
     const inv = inventoryByProductId.get(String(pid))
     const currentStock = Number(inv?.quantity ?? 0)
-    if (nextDeduction > currentStock) {
+    if (!allowNegativeStockOnSync && nextDeduction > currentStock) {
       throw Object.assign(new Error('STOCK_CONFLICT'), { code: 'STOCK_CONFLICT' })
     }
     if (item.expectedVersion != null && inv && Number(item.expectedVersion) !== Number(inv.reorder_level ?? 0) && item.strictVersion === true) {

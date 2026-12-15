@@ -456,9 +456,10 @@ export default function POS() {
     {/* Mobile-only floating single review & pay bar above bottom nav */}
     <button
       type="button"
+      data-testid="mobile-cart-bar"
       aria-label={`View cart (${itemCount} items, ${formatPeso(total)})`}
       onClick={() => setCartOpen(true)}
-      className="fixed bottom-[72px] left-3 right-3 z-20 flex items-center justify-between rounded-2xl bg-sari-800 px-4 py-3 text-white shadow-2xl shadow-emerald-950/25 lg:hidden"
+      className="fixed bottom-[84px] left-3 right-3 z-20 flex items-center justify-between rounded-2xl bg-sari-800 px-4 py-3 text-white shadow-2xl shadow-emerald-950/25 lg:hidden"
     >
       <span className="flex items-center gap-3">
         <span className="relative grid h-9 w-9 place-items-center rounded-xl bg-white/15">
@@ -471,7 +472,7 @@ export default function POS() {
           <span className="block text-[11px] font-semibold tabular-nums text-emerald-100">
             {itemCount} Item{itemCount === 1 ? '' : 's'}
           </span>
-          <span className="block text-base font-black tabular-nums">{formatPeso(total)}</span>
+          <span data-testid="mobile-cart-total" className="block text-base font-black tabular-nums">{formatPeso(total)}</span>
         </span>
       </span>
       <span className="rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-black text-slate-950">

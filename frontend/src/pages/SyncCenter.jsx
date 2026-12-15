@@ -3,8 +3,8 @@ import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
-  CloudOff,
   Clock,
+  CloudOff,
   LoaderCircle,
   RefreshCw,
   ShieldCheck,
@@ -20,17 +20,7 @@ import { formatPeso } from '../utils/currency'
 import { useStoreProfile } from '../services/storeProfile'
 import { createMysqlSyncClient, listMysqlSyncClients, revokeMysqlSyncClient } from '../services/mysqlSyncClients'
 import { fetchBackendDualDbStatus } from '../services/expressSyncClient'
-import {
-  DEFAULT_SYNC_INTERVAL_MINUTES,
-  SYNC_INTERVAL_PRESETS,
-  fetchStoreSyncSchedule,
-  formatSyncIntervalLabel,
-  getStoreSyncSchedule,
-  isLocalDesktopMysqlEnvironment,
-  saveStoreSyncSchedule,
-  toSyncIntervalMinutes,
-  validateSyncIntervalMinutes,
-} from '../services/syncSchedule'
+import { isLocalDesktopMysqlEnvironment } from '../services/syncSchedule'
 
 function formatTimestamp(iso) {
   if (!iso) return 'Not yet recorded on this device'
@@ -88,20 +78,6 @@ export default function SyncCenter({ embedded = false }) {
   const [mirrorBusy, setMirrorBusy] = useState(false)
   const [mirrorError, setMirrorError] = useState('')
   const [dualDbStatus, setDualDbStatus] = useState(null)
-  const initialSchedule = getStoreSyncSchedule(user?.storeId)
-  const [scheduleEnabled, setScheduleEnabled] = useState(initialSchedule.enabled)
-  const [intervalMinutes, setIntervalMinutes] = useState(initialSchedule.intervalMinutes)
-  const [intervalInput, setIntervalInput] = useState(() => (
-    initialSchedule.intervalMinutes >= 60 && initialSchedule.intervalMinutes % 60 === 0
-      ? String(initialSchedule.intervalMinutes / 60)
-      : String(initialSchedule.intervalMinutes)
-  ))
-  const [intervalUnit, setIntervalUnit] = useState(() => (
-    initialSchedule.intervalMinutes >= 60 && initialSchedule.intervalMinutes % 60 === 0 ? 'hours' : 'minutes'
-  ))
-  const [scheduleBusy, setScheduleBusy] = useState(false)
-  const [scheduleError, setScheduleError] = useState('')
-  const [scheduleNotice, setScheduleNotice] = useState('')
   const userId = user?.id
   const storeId = user?.storeId
   const storeRole = user?.storeRole
@@ -121,23 +97,8 @@ export default function SyncCenter({ embedded = false }) {
     setNotes(loadedNotes)
     if (storeRole === 'owner' && transportEnabled) {
       try {
-        const [dbStat, remoteSchedule] = await Promise.all([
-          fetchBackendDualDbStatus().catch(() => null),
-          fetchStoreSyncSchedule({ storeId }).catch(() => null),
-        ])
+        const dbStat = await fetchBackendDualDbStatus().catch(() => null)
         setDualDbStatus(dbStat)
-        if (remoteSchedule) {
-          setScheduleEnabled(remoteSchedule.enabled !== false)
-          const mins = Number(remoteSchedule.intervalMinutes || DEFAULT_SYNC_INTERVAL_MINUTES)
-          setIntervalMinutes(mins)
-          if (mins >= 60 && mins % 60 === 0) {
-            setIntervalUnit('hours')
-            setIntervalInput(String(mins / 60))
-          } else {
-            setIntervalUnit('minutes')
-            setIntervalInput(String(mins))
-          }
-        }
         if (isLocalDesktopMysqlEnvironment(dbStat)) {
           const list = await listMysqlSyncClients({ storeId })
           setMirrorClients(list)
@@ -261,78 +222,6 @@ export default function SyncCenter({ embedded = false }) {
       setMirrorError(error.message)
     } finally {
       setMirrorBusy(false)
-    }
-  }
-
-  const handleSaveSchedule = async (event) => {
-    event?.preventDefault?.()
-    if (!storeId || scheduleBusy) return
-    setScheduleError('')
-    setScheduleNotice('')
-    let validatedMinutes
-    try {
-      const converted = toSyncIntervalMinutes(intervalInput, intervalUnit)
-      validatedMinutes = validateSyncIntervalMinutes(converted)
-    } catch (err) {
-      setScheduleError(err.message || 'Sync interval must be between 10 minutes and 24 hours.')
-      return
-    }
-    setScheduleBusy(true)
-    try {
-      const saved = await saveStoreSyncSchedule({
-        storeId,
-        enabled: scheduleEnabled,
-        intervalMinutes: validatedMinutes,
-      })
-      setIntervalMinutes(saved.intervalMinutes)
-      setScheduleEnabled(saved.enabled)
-      setScheduleNotice(
-        saved.enabled
-          ? `Scheduled auto-sync saved: ${formatSyncIntervalLabel(saved.intervalMinutes)}.`
-          : 'Scheduled background auto-sync paused. Manual Sync Now remains available.',
-      )
-    } catch (err) {
-      setScheduleError(err.message || 'Could not update sync schedule.')
-    } finally {
-      setScheduleBusy(false)
-    }
-  }
-
-  const applyIntervalPreset = (presetMinutes) => {
-    setScheduleError('')
-    setScheduleNotice('')
-    setIntervalMinutes(presetMinutes)
-    if (presetMinutes >= 60 && presetMinutes % 60 === 0) {
-      setIntervalUnit('hours')
-      setIntervalInput(String(presetMinutes / 60))
-    } else {
-      setIntervalUnit('minutes')
-      setIntervalInput(String(presetMinutes))
-    }
-  }
-
-  const handleToggleScheduleEnabled = async () => {
-    const nextEnabled = !scheduleEnabled
-    setScheduleEnabled(nextEnabled)
-    if (!storeId) return
-    setScheduleError('')
-    setScheduleNotice('')
-    try {
-      const currentValid = validateSyncIntervalMinutes(
-        toSyncIntervalMinutes(intervalInput, intervalUnit) || intervalMinutes,
-      )
-      await saveStoreSyncSchedule({
-        storeId,
-        enabled: nextEnabled,
-        intervalMinutes: currentValid,
-      })
-      setScheduleNotice(
-        nextEnabled
-          ? `Scheduled auto-sync enabled (${formatSyncIntervalLabel(currentValid)}).`
-          : 'Scheduled background auto-sync paused.',
-      )
-    } catch {
-      /* will be validated on Save */
     }
   }
 
@@ -543,90 +432,6 @@ export default function SyncCenter({ embedded = false }) {
           )}
         </div>
       </section>
-
-      {storeRole === 'owner' && transportEnabled && (
-        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5" aria-labelledby="sync-schedule-heading">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 id="sync-schedule-heading" className="text-sm font-black uppercase tracking-wider text-slate-700">
-                Scheduled Auto-Sync
-              </h3>
-              <p className="mt-1 text-xs text-slate-500">
-                Configure how often background sync runs across devices (between 10 minutes and 24 hours). Active: <strong className="text-slate-800">{scheduleEnabled ? formatSyncIntervalLabel(intervalMinutes) : 'Paused'}</strong>.
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={scheduleEnabled}
-              onClick={() => void handleToggleScheduleEnabled()}
-              className={`inline-flex min-h-10 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
-                scheduleEnabled
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : 'border-slate-200 bg-slate-100 text-slate-600'
-              }`}
-            >
-              <span>{scheduleEnabled ? 'Auto-sync enabled' : 'Auto-sync paused'}</span>
-            </button>
-          </div>
-
-          <div className="mt-4 flex flex-wrap gap-1.5">
-            {SYNC_INTERVAL_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => applyIntervalPreset(preset.minutes)}
-                aria-pressed={intervalMinutes === preset.minutes}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
-                  intervalMinutes === preset.minutes
-                    ? 'border-sari-600 bg-sari-700 text-white'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-
-          <form noValidate onSubmit={handleSaveSchedule} className="mt-4 flex flex-wrap items-end gap-2.5">
-            <label className="text-xs font-bold text-slate-700">
-              Custom interval
-              <input
-                type="number"
-                min={intervalUnit === 'hours' ? 1 : 10}
-                max={intervalUnit === 'hours' ? 24 : 1440}
-                step={1}
-                aria-label="Sync interval value"
-                value={intervalInput}
-                onChange={(e) => setIntervalInput(e.target.value)}
-                className="mt-1 block min-h-11 w-28 rounded-xl border border-slate-200 bg-white px-3 text-base font-normal tabular-nums text-slate-900 outline-none focus:border-sari-600 sm:text-sm"
-              />
-            </label>
-            <label className="text-xs font-bold text-slate-700">
-              Unit
-              <select
-                aria-label="Sync interval unit"
-                value={intervalUnit}
-                onChange={(e) => setIntervalUnit(e.target.value)}
-                className="mt-1 block min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-base font-normal text-slate-900 outline-none focus:border-sari-600 sm:text-sm"
-              >
-                <option value="minutes">Minutes</option>
-                <option value="hours">Hours</option>
-              </select>
-            </label>
-            <button
-              type="submit"
-              disabled={scheduleBusy}
-              className="min-h-11 rounded-xl bg-sari-700 px-4 text-xs font-bold text-white hover:bg-sari-800 disabled:opacity-50"
-            >
-              {scheduleBusy ? 'Saving…' : 'Save Schedule'}
-            </button>
-          </form>
-
-          {scheduleError && <p role="alert" className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{scheduleError}</p>}
-          {scheduleNotice && <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">{scheduleNotice}</p>}
-        </section>
-      )}
 
       {showLocalMysqlMirror && (
         <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
