@@ -292,7 +292,7 @@ export default function MyProfileSettings() {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 id="owner-profile-title" className="text-xl font-black text-slate-900">My Profile</h2>
-              <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${isOwner ? 'bg-sari-100 text-sari-800' : 'bg-emerald-100 text-emerald-800'}`}>
+              <span className={`rounded-full px-2.5 py-0.5 text-xs font-extrabold ${isOwner ? 'bg-amber-400 text-slate-950' : 'bg-emerald-100 text-emerald-800'}`}>
                 {roleLabel}
               </span>
             </div>

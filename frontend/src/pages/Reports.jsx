@@ -270,7 +270,7 @@ export default function Reports() {
   return (
     <main className="mx-auto max-w-[1440px] p-4 lg:p-8">
       {/* Header matching modern Dashboard design */}
-      <header className="mb-6 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-6">
+      <header className="mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -307,7 +307,7 @@ export default function Reports() {
               type="button"
               disabled={refreshing}
               onClick={() => void loadReports({ syncFirst: true })}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
             >
               <RefreshCw size={15} className={refreshing ? 'animate-spin text-sari-700' : ''} />
               <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
@@ -315,7 +315,7 @@ export default function Reports() {
             <button
               type="button"
               onClick={() => setPdfOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sari-700 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-sari-800"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-sari-700 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-sari-800"
             >
               <FileDown size={15} />
               <span>Export PDF</span>
@@ -338,6 +338,27 @@ export default function Reports() {
 
       {loadError && <p role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{loadError}</p>}
 
+      {/* High-Contrast Financial Highlight Cards */}
+      {snapshot && (
+        <section className="mb-4 grid gap-3 sm:grid-cols-3" aria-label="Financial highlights">
+          <article className="rounded-2xl bg-gradient-to-br from-sari-700 to-emerald-800 p-4 text-white shadow-soft">
+            <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-100">Total Revenue</p>
+            <p className="mt-1 text-2xl font-black tabular-nums">{formatPeso(kpis.totalSalesCentavos)}</p>
+            <p className="mt-1 text-[11px] text-emerald-100/90">{kpis.completedTransactions} completed transactions</p>
+          </article>
+          <article className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 shadow-sm">
+            <p className="text-[11px] font-extrabold uppercase tracking-wider text-sky-800">GCash Fees Earned</p>
+            <p className="mt-1 text-2xl font-black tabular-nums text-sky-950">{formatPeso(kpis.gcashServiceFeesCentavos)}</p>
+            <p className="mt-1 text-[11px] text-sky-800">{kpis.gcashCount || 0} GCash transactions</p>
+          </article>
+          <article className="rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-sm">
+            <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-800">Utang Collected</p>
+            <p className="mt-1 text-2xl font-black tabular-nums text-amber-950">{formatPeso(kpis.creditCollectionsCentavos)}</p>
+            <p className="mt-1 text-[11px] text-amber-800">Outstanding: {formatPeso(kpis.outstandingUtangCentavos)}</p>
+          </article>
+        </section>
+      )}
+
       {/* KPI Grid */}
       {loading && !dataset ? (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -348,11 +369,11 @@ export default function Reports() {
       ) : (
         <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {kpiCards.map((card) => (
-            <article key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <article key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{card.label}</p>
-                  <p className="mt-1.5 truncate text-xl font-black text-slate-900 sm:text-2xl">{card.value}</p>
+                  <p className="mt-1.5 truncate text-xl font-black tabular-nums text-slate-900 sm:text-2xl">{card.value}</p>
                 </div>
                 <KpiSparkline values={card.spark} stroke={card.stroke} />
               </div>
@@ -366,14 +387,14 @@ export default function Reports() {
       )}
 
       {/* Report Navigation Tabs */}
-      <nav className="mt-6 flex gap-2 overflow-x-auto pb-1" aria-label="Report sections">
+      <nav className="scrollbar-hide mt-6 flex gap-2 overflow-x-auto pb-1" aria-label="Report sections">
         {REPORT_TABS.map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`shrink-0 rounded-xl border px-4 py-2 text-xs font-bold transition ${activeTab === tab.id
-              ? 'border-sari-700 bg-sari-700 text-white shadow-xs'
+            className={`shrink-0 rounded-xl border px-4 py-2.5 text-xs font-bold transition ${activeTab === tab.id
+              ? 'border-sari-700 bg-sari-700 text-white shadow-sm'
               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
               }`}
           >
@@ -390,7 +411,7 @@ export default function Reports() {
           </Suspense>
 
           {/* Top Selling Products */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center justify-between">
               <h2 className="flex items-center gap-2 font-black text-slate-900">
                 <TrendingUp size={18} className="text-sari-700" />
@@ -401,14 +422,14 @@ export default function Reports() {
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {snapshot?.charts?.topProducts?.length ? snapshot.charts.topProducts.slice(0, 8).map((item, index) => (
                 <div key={item.name} className="flex items-center gap-3 rounded-xl bg-slate-50/70 px-3 py-2.5">
-                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-sari-50 text-xs font-black text-sari-700">
+                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-sari-50 text-xs font-black tabular-nums text-sari-700">
                     {index + 1}
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-bold text-slate-800">{item.name}</p>
-                    <p className="text-[11px] text-slate-500">{item.quantity} units sold</p>
+                    <p className="text-[11px] tabular-nums text-slate-500">{item.quantity} units sold</p>
                   </div>
-                  <p className="text-sm font-black text-slate-900">{formatPeso(item.revenueCentavos)}</p>
+                  <p className="text-sm font-black tabular-nums text-slate-900">{formatPeso(item.revenueCentavos)}</p>
                 </div>
               )) : (
                 <p className="col-span-full py-10 text-center text-sm text-slate-500">Complete sales to populate top-selling products.</p>
@@ -420,26 +441,26 @@ export default function Reports() {
 
       {/* TAB 2: SEARCHABLE / SORTABLE / PAGINATED SALES TRANSACTIONS */}
       {activeTab === 'sales' && (
-        <section className="mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+        <section className="mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="font-black text-slate-900">Transaction Drill-Down</h2>
-              <p className="text-xs text-slate-500">{filteredSalesRows.length} matching transactions</p>
+              <p className="text-xs text-slate-500 tabular-nums">{filteredSalesRows.length} matching transactions</p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <label className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs">
+              <label className="flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs">
                 <Search size={14} className="text-slate-400" />
                 <input
                   value={salesQuery}
                   onChange={(e) => setSalesQuery(e.target.value)}
                   placeholder="Receipt, cashier, or item…"
-                  className="w-40 outline-none sm:w-52"
+                  className="w-40 text-base outline-none sm:w-52 sm:text-xs"
                 />
               </label>
               <select
                 value={salesMethodFilter}
                 onChange={(e) => setSalesMethodFilter(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none"
+                className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base font-semibold outline-none sm:text-xs"
               >
                 <option value="all">All payments</option>
                 <option value="cash">Cash</option>
@@ -449,7 +470,7 @@ export default function Reports() {
               <select
                 value={salesSortBy}
                 onChange={(e) => setSalesSortBy(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none"
+                className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base font-semibold outline-none sm:text-xs"
               >
                 <option value="date_desc">Newest first</option>
                 <option value="date_asc">Oldest first</option>
@@ -523,7 +544,7 @@ export default function Reports() {
       {/* TAB 3: INVENTORY ALERTS & STOCK HEALTH */}
       {activeTab === 'inventory' && (
         <div className="mt-4 grid gap-6 lg:grid-cols-2">
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="flex items-center gap-2 font-black text-slate-900">
               <Package size={18} className="text-rose-600" />
               Out of stock &amp; Low-stock alerts ({kpis.lowStockCount})
@@ -548,7 +569,7 @@ export default function Reports() {
             </div>
           </section>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="font-black text-slate-900">Category stock breakdown</h2>
             <div className="mt-4 space-y-3">
               {snapshot?.charts?.stockByCategory?.length ? snapshot.charts.stockByCategory.map((cat) => (
@@ -587,7 +608,7 @@ export default function Reports() {
             </div>
           </div>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="flex items-center gap-2 font-black text-slate-900">
               <Smartphone size={18} className="text-sky-600" />
               GCash Cash In / Cash Out ledger
@@ -643,7 +664,7 @@ export default function Reports() {
             </div>
           </div>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="flex items-center gap-2 font-black text-slate-900">
               <Wallet size={18} className="text-amber-600" />
               Customer Utang Balances &amp; Aging
@@ -675,7 +696,7 @@ export default function Reports() {
       {/* TAB 6: EMPLOYEES & EXPENSES */}
       {activeTab === 'staff' && (
         <div className="mt-4 grid gap-6 lg:grid-cols-2">
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="flex items-center gap-2 font-black text-slate-900">
               <Users size={18} className="text-sari-700" />
               Employee Sales Attribution
@@ -701,7 +722,7 @@ export default function Reports() {
                             {localOnly ? 'Local only' : emp.pendingCount > 0 ? `${emp.pendingCount} pending` : 'Synced'}
                           </span>
                         </td>
-                        <td className="py-3 text-right font-black text-slate-900">{formatPeso(emp.revenueCentavos)}</td>
+                        <td className="py-3 text-right font-black tabular-nums text-slate-900">{formatPeso(emp.revenueCentavos)}</td>
                       </tr>
                     )) : (
                       <tr><td colSpan={4} className="py-8 text-center text-slate-500">No cashier transactions recorded in this period.</td></tr>
@@ -714,14 +735,14 @@ export default function Reports() {
             )}
           </section>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="font-black text-slate-900">Operating Expenses by Category</h2>
             {isOwner ? (
               <div className="mt-4 space-y-2.5">
                 {snapshot?.charts?.expensesByCategory?.length ? snapshot.charts.expensesByCategory.map((ex) => (
                   <div key={ex.name} className="flex items-center justify-between rounded-xl bg-rose-50/40 p-3 text-sm">
                     <span className="font-bold text-slate-800">{ex.name} ({ex.count})</span>
-                    <span className="font-black text-rose-700">{formatPeso(ex.valueCentavos)}</span>
+                    <span className="font-black tabular-nums text-rose-700">{formatPeso(ex.valueCentavos)}</span>
                   </div>
                 )) : (
                   <p className="py-8 text-center text-sm text-slate-500">No operating expenses recorded for this period.</p>

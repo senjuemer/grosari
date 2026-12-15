@@ -4,6 +4,7 @@ import { usePOS } from '../../context/POSContext'
 import { formatPeso } from '../../utils/currency'
 import { formatStockQuantity, getMaxUnitQuantityForCart } from '../../services/stockValidation'
 import { findUnit, lineSubtotal } from '../../utils/units'
+import ConfirmDialog from '../common/ConfirmDialog'
 
 export default function CartSheet({ open, onClose, onCheckout }) {
   const {
@@ -19,13 +20,13 @@ export default function CartSheet({ open, onClose, onCheckout }) {
     discount,
     total,
   } = usePOS()
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false)
   if (!open) return null
-  const confirmClear = () => { if (window.confirm('Clear every item from this cart?')) clearCart() }
   const hasStockIssues = Boolean(cartValidation && !cartValidation.valid)
 
-  return <div className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+  return <div className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
     <section className="absolute inset-x-0 bottom-0 flex max-h-[92dvh] flex-col rounded-t-3xl bg-slate-50 shadow-2xl md:inset-y-0 md:left-auto md:w-[440px] md:rounded-none">
-      <div className="mx-auto mt-2 h-1 w-12 rounded-full bg-slate-300 md:hidden" /><div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-4 md:mt-0"><div><h2 className="flex items-center gap-2 text-lg font-black"><ShoppingBag className="text-sari-700" />Current cart</h2><p className="text-xs text-slate-500">{cart.items.length} product line{cart.items.length === 1 ? '' : 's'}</p></div><div className="flex items-center gap-1"><button disabled={!cart.items.length} onClick={confirmClear} className="rounded-xl p-2 text-sm font-semibold text-rose-600 disabled:opacity-30">Clear</button><button onClick={onClose} className="rounded-xl p-2 text-slate-500"><X /></button></div></div>
+      <div className="mx-auto mt-2 h-1 w-12 rounded-full bg-slate-300 md:hidden" /><div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-4 md:mt-0"><div><h2 className="flex items-center gap-2 text-lg font-black text-slate-950"><ShoppingBag className="text-sari-700" />Current Cart</h2><p className="text-xs text-slate-500 tabular-nums">{cart.items.length} product line{cart.items.length === 1 ? '' : 's'}</p></div><div className="flex items-center gap-1"><button disabled={!cart.items.length} onClick={() => setConfirmClearOpen(true)} className="rounded-xl px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-30">Clear</button><button onClick={onClose} aria-label="Close cart" className="rounded-xl bg-slate-100 p-2 text-slate-600"><X /></button></div></div>
       <div className="flex-1 space-y-3 overflow-y-auto p-4">{!cart.items.length && <div className="grid h-56 place-items-center text-center"><div><ShoppingBag size={42} className="mx-auto mb-3 text-slate-300" /><p className="font-bold text-slate-700">Your cart is empty</p><p className="text-sm text-slate-500">Tap a product to get started.</p></div></div>}
         {hasStockIssues && (
           <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
@@ -36,7 +37,7 @@ export default function CartSheet({ open, onClose, onCheckout }) {
             <p className="mt-1 text-rose-700">{cartValidation.issues[0]?.message}</p>
           </div>
         )}
-        {cart.items.map((line) => <CartItem
+        {cart.items.map((line) => <CartLineItem
           key={line.key}
           line={line}
           cart={cart}
@@ -47,14 +48,26 @@ export default function CartSheet({ open, onClose, onCheckout }) {
           onSetQuantity={(quantity) => setQuantity(line.key, quantity)}
         />)}
       </div>
-      <div className="border-t border-slate-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div className="mb-3 flex gap-2"><select value={cart.discount.type} onChange={(e) => setDiscount({ ...cart.discount, type: e.target.value })} className="rounded-xl border border-slate-200 bg-white px-3 text-sm"><option value="fixed">₱ Discount</option><option value="percent">% Discount</option></select><input type="number" min="0" value={cart.discount.value} onChange={(e) => setDiscount({ ...cart.discount, value: e.target.value })} className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sari-600" placeholder="0" /></div>
-        <div className="space-y-1 text-sm"><div className="flex justify-between text-slate-500"><span>Subtotal</span><span>{formatPeso(subtotal)}</span></div><div className="flex justify-between text-rose-600"><span>Discount</span><span>− {formatPeso(discount)}</span></div><div className="flex justify-between pt-1 text-lg font-black"><span>Total</span><span className="text-sari-700">{formatPeso(total)}</span></div></div>
-        <button disabled={!cart.items.length || hasStockIssues} onClick={onCheckout} className="mt-4 w-full rounded-2xl bg-sari-700 py-4 font-black text-white shadow-lg shadow-emerald-900/15 disabled:bg-slate-300 disabled:shadow-none">Proceed to payment</button>
+      <div className="border-t border-slate-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div className="mb-3 flex gap-2"><select aria-label="Discount type" value={cart.discount.type} onChange={(e) => setDiscount({ ...cart.discount, type: e.target.value })} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-base font-semibold sm:text-sm"><option value="fixed">₱ Discount</option><option value="percent">% Discount</option></select><input aria-label="Discount value" type="number" min="0" value={cart.discount.value} onChange={(e) => setDiscount({ ...cart.discount, value: e.target.value })} className="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-base tabular-nums outline-none focus:border-sari-600 sm:text-sm" placeholder="0" /></div>
+        <div className="space-y-1 text-sm"><div className="flex justify-between text-slate-500"><span>Subtotal</span><span className="font-semibold tabular-nums">{formatPeso(subtotal)}</span></div><div className="flex justify-between text-rose-600"><span>Discount</span><span className="font-semibold tabular-nums">− {formatPeso(discount)}</span></div><div className="flex justify-between border-t border-slate-100 pt-2 text-lg font-black text-slate-950"><span>Total Amount</span><span className="tabular-nums text-sari-700">{formatPeso(total)}</span></div></div>
+        <button disabled={!cart.items.length || hasStockIssues} onClick={onCheckout} className="mt-4 w-full rounded-2xl bg-sari-700 py-4 font-black text-white shadow-lg shadow-emerald-900/15 hover:bg-sari-800 disabled:bg-slate-300 disabled:shadow-none">Proceed to payment · {formatPeso(total)}</button>
       </div>
-    </section></div>
+    </section>
+    <ConfirmDialog
+      open={confirmClearOpen}
+      title="Clear current cart?"
+      description="This will remove every item currently in your cart."
+      confirmLabel="Clear cart"
+      onCancel={() => setConfirmClearOpen(false)}
+      onConfirm={() => {
+        clearCart()
+        setConfirmClearOpen(false)
+      }}
+    />
+  </div>
 }
 
-function CartItem({ line, cart, stockIssue, product, onRemove, onChangeUnit, onSetQuantity }) {
+export function CartLineItem({ line, cart, stockIssue, product, onRemove, onChangeUnit, onSetQuantity }) {
   const [quantity, setQuantity] = useState(String(line.quantity))
   const [quantityError, setQuantityError] = useState('')
 
@@ -126,7 +139,7 @@ function CartItem({ line, cart, stockIssue, product, onRemove, onChangeUnit, onS
           onChange={(event) => { setQuantity(event.target.value); setQuantityError('') }}
           onBlur={commitQuantity}
           onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }}
-          className="w-16 border-x border-slate-200 py-2 text-center text-sm font-bold text-slate-900 outline-none focus:bg-sari-50"
+          className="w-16 border-x border-slate-200 py-2 text-center text-base font-bold tabular-nums text-slate-900 outline-none focus:bg-sari-50 sm:text-sm"
         />
           <button
             type="button"
@@ -138,7 +151,7 @@ function CartItem({ line, cart, stockIssue, product, onRemove, onChangeUnit, onS
           ><Plus size={16} /></button>
         </div>
       </div>
-      <p className="font-black text-slate-900">{formatPeso(lineSubtotal(line))}</p>
+      <p className="font-black tabular-nums text-slate-950">{formatPeso(lineSubtotal(line))}</p>
     </div>
     {(quantityError || stockIssue?.message) && (
       <p role="alert" className="mt-2 text-xs font-semibold text-rose-600">

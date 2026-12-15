@@ -415,7 +415,7 @@ export default function SyncCenter({ embedded = false }) {
             type="button"
             disabled={!transportEnabled || syncing}
             onClick={() => void triggerSync()}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-white shadow-xs transition disabled:cursor-not-allowed disabled:opacity-60 ${
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-white shadow-sm transition disabled:cursor-not-allowed disabled:opacity-60 ${
               summary.key === 'error' || summary.key === 'cloud_refresh_failed'
                 ? 'bg-rose-600 hover:bg-rose-700'
                 : 'bg-sari-700 hover:bg-sari-800'
@@ -445,7 +445,7 @@ export default function SyncCenter({ embedded = false }) {
       )}
 
       {/* Main Status Card */}
-      <section className={`rounded-2xl border p-5 shadow-2xs ${toneConfig.card}`}>
+      <section className={`rounded-2xl border p-5 shadow-sm ${toneConfig.card}`}>
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex items-start gap-3.5">
             <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${toneConfig.iconWrap}`}>
@@ -462,7 +462,7 @@ export default function SyncCenter({ embedded = false }) {
               {settingsConflict && (
                 <Link
                   to="/settings"
-                  className="mt-2 inline-flex items-center rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-rose-700 shadow-2xs hover:bg-rose-50"
+                  className="mt-2 inline-flex items-center rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-rose-700 shadow-sm hover:bg-rose-50"
                 >
                   Resolve settings conflict in Settings →
                 </Link>
@@ -595,7 +595,7 @@ export default function SyncCenter({ embedded = false }) {
                 aria-label="Sync interval value"
                 value={intervalInput}
                 onChange={(e) => setIntervalInput(e.target.value)}
-                className="mt-1 block min-h-10 w-28 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal text-slate-900 outline-none focus:border-sari-600"
+                className="mt-1 block min-h-11 w-28 rounded-xl border border-slate-200 bg-white px-3 text-base font-normal tabular-nums text-slate-900 outline-none focus:border-sari-600 sm:text-sm"
               />
             </label>
             <label className="text-xs font-bold text-slate-700">
@@ -604,7 +604,7 @@ export default function SyncCenter({ embedded = false }) {
                 aria-label="Sync interval unit"
                 value={intervalUnit}
                 onChange={(e) => setIntervalUnit(e.target.value)}
-                className="mt-1 block min-h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal text-slate-900 outline-none focus:border-sari-600"
+                className="mt-1 block min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-base font-normal text-slate-900 outline-none focus:border-sari-600 sm:text-sm"
               >
                 <option value="minutes">Minutes</option>
                 <option value="hours">Hours</option>
@@ -613,7 +613,7 @@ export default function SyncCenter({ embedded = false }) {
             <button
               type="submit"
               disabled={scheduleBusy}
-              className="min-h-10 rounded-xl bg-sari-700 px-4 text-xs font-bold text-white hover:bg-sari-800 disabled:opacity-50"
+              className="min-h-11 rounded-xl bg-sari-700 px-4 text-xs font-bold text-white hover:bg-sari-800 disabled:opacity-50"
             >
               {scheduleBusy ? 'Saving…' : 'Save Schedule'}
             </button>
@@ -639,7 +639,7 @@ export default function SyncCenter({ embedded = false }) {
                 onChange={(e) => setMirrorLabel(e.target.value)}
                 maxLength={120}
                 placeholder="Worker label"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700"
+                className="min-h-11 rounded-xl border border-slate-200 px-3 py-2 text-base text-slate-700 sm:text-xs"
               />
               <button
                 type="button"

@@ -199,7 +199,7 @@ export default function GcashServices() {
         description="Record verified GCash Cash In and Cash Out transactions."
       />
 
-      <section className="mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+      <section className="mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="text-xs font-extrabold uppercase tracking-wider text-sari-700">
@@ -239,17 +239,17 @@ export default function GcashServices() {
           </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-3">
-          <div className="rounded-xl bg-emerald-50/70 p-3">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Cash In Volume</p>
-            <p className="mt-1 text-xl font-black text-emerald-950">{formatPeso(gcashSummary.cashInCentavos)}</p>
+          <div className="rounded-xl bg-gradient-to-br from-sari-700 to-emerald-800 p-3.5 text-white shadow-sm">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-100">Cash In Volume</p>
+            <p className="mt-1 text-xl font-black tabular-nums">{formatPeso(gcashSummary.cashInCentavos)}</p>
           </div>
-          <div className="rounded-xl bg-sky-50/70 p-3">
+          <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5">
             <p className="text-[11px] font-bold uppercase tracking-wider text-sky-700">Cash Out Volume</p>
-            <p className="mt-1 text-xl font-black text-sky-950">{formatPeso(gcashSummary.cashOutCentavos)}</p>
+            <p className="mt-1 text-xl font-black tabular-nums text-sky-950">{formatPeso(gcashSummary.cashOutCentavos)}</p>
           </div>
-          <div className="rounded-xl bg-slate-50 p-3">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Service Fees Earned</p>
-            <p className="mt-1 text-xl font-black text-slate-900">{formatPeso(gcashSummary.serviceFeesCentavos)}</p>
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">Service Fees Earned</p>
+            <p className="mt-1 text-xl font-black tabular-nums text-amber-950">{formatPeso(gcashSummary.serviceFeesCentavos)}</p>
           </div>
         </div>
       </section>
@@ -380,7 +380,7 @@ export default function GcashServices() {
                     {record.serviceFeeCentavos ? ` · Fee ${formatPeso(record.serviceFeeCentavos)}` : ''}
                   </p>
                 </div>
-                <p className={`font-black ${isCashIn ? 'text-emerald-700' : 'text-rose-700'}`}>
+                <p className={`font-black tabular-nums ${isCashIn ? 'text-emerald-700' : 'text-rose-700'}`}>
                   {isCashIn ? '+' : '−'} {formatPeso(record.amountCentavos)}
                 </p>
               </article>
@@ -399,7 +399,7 @@ function Field({ label, required, uncertain = false, children }) {
         <span>{label}{required && <span className="ml-1 text-rose-600">*</span>}</span>
         {uncertain && <span className="text-[11px] font-bold text-amber-700">Check this field</span>}
       </span>
-      {children && <div className="mt-2">{children}</div>}
+      {children && <div className="mt-2 [&>input]:min-h-11 [&>input]:w-full [&>input]:rounded-xl [&>input]:border [&>input]:border-slate-200 [&>input]:px-3.5 [&>input]:py-2.5 [&>input]:text-base [&>input]:font-normal [&>input]:outline-none [&>input:focus]:border-sari-600 [&>input]:sm:text-sm">{children}</div>}
     </label>
   )
 }

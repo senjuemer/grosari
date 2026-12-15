@@ -70,11 +70,11 @@ export default function DashboardAnalytics({ snapshot }) {
               aria-pressed={active}
               className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-bold transition ${
                 active
-                  ? 'border-sari-600 bg-sari-700 text-white shadow-xs'
+                  ? 'border-sari-700 bg-sari-700 text-white shadow-sm'
                   : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
               }`}
             >
-              <Icon size={15} />
+              <Icon size={15} className={active ? 'text-amber-300' : 'text-sari-700'} />
               <span>{tab.label}</span>
             </button>
           )
@@ -560,7 +560,7 @@ export default function DashboardAnalytics({ snapshot }) {
 
 function ChartCard({ title, subtitle, children, className = '' }) {
   return (
-    <article className={`min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs ${className}`}>
+    <article className={`min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 ${className}`}>
       <div className="mb-3">
         <h3 className="text-sm font-black text-slate-900 sm:text-base">{title}</h3>
         {subtitle && <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>}

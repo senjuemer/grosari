@@ -410,7 +410,7 @@ export default function PhoneScanner() {
           </div>
         )}
 
-        <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -461,7 +461,7 @@ export default function PhoneScanner() {
           )}
         </section>
 
-        <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center gap-2">
             <Smartphone size={16} className="text-sari-700" />
             <h2 className="text-sm font-bold text-slate-900">Manual Barcode / SKU Entry</h2>
@@ -472,7 +472,7 @@ export default function PhoneScanner() {
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
               placeholder="Scan or type barcode / SKU…"
-              className="h-11 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3.5 text-sm tabular-nums outline-none focus:border-sari-700 focus:ring-2 focus:ring-emerald-100"
+              className="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3.5 text-base tabular-nums outline-none focus:border-sari-700 focus:ring-2 focus:ring-emerald-100 sm:text-sm"
             />
             <button
               type="submit"
@@ -485,7 +485,7 @@ export default function PhoneScanner() {
           </form>
         </section>
 
-        <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Store Catalog</h2>
@@ -531,7 +531,7 @@ export default function PhoneScanner() {
         </section>
 
         {recentScans.length > 0 && (
-          <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-bold text-slate-900">Recent Scans Sent</h2>
             <div className="mt-2 divide-y divide-slate-200/60 text-xs">
               {recentScans.map((entry) => (

@@ -151,7 +151,7 @@ export default function ExportPdfModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 backdrop-blur-xs sm:items-center sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 backdrop-blur-sm sm:items-center sm:p-4">
       <section
         role="dialog"
         aria-modal="true"
@@ -232,7 +232,7 @@ export default function ExportPdfModal({
                     type="date"
                     value={customStart}
                     onChange={(e) => { setCustomStart(e.target.value); setGenerated(null) }}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-normal outline-none focus:border-sari-600"
+                    className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 px-3 py-2 text-base font-normal outline-none focus:border-sari-600 sm:text-sm"
                   />
                 </label>
                 <label className="text-xs font-bold text-slate-600">
@@ -241,7 +241,7 @@ export default function ExportPdfModal({
                     type="date"
                     value={customEnd}
                     onChange={(e) => { setCustomEnd(e.target.value); setGenerated(null) }}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-normal outline-none focus:border-sari-600"
+                    className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 px-3 py-2 text-base font-normal outline-none focus:border-sari-600 sm:text-sm"
                   />
                 </label>
               </div>

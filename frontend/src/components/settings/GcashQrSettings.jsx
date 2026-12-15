@@ -175,13 +175,16 @@ export default function GcashQrSettings() {
         </div>
       )}
 
-      <form onSubmit={handleSave} className="mt-5 grid gap-5 sm:grid-cols-[200px_1fr] sm:items-start">
-        <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+      <form onSubmit={handleSave} className="mt-5 grid gap-5 sm:grid-cols-[210px_1fr] sm:items-start">
+        <div className="flex flex-col items-center rounded-2xl border border-sari-200 bg-gradient-to-b from-sari-50 to-white p-4 shadow-sm">
+          <span className="mb-2 rounded-full bg-sari-700 px-3 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
+            Scan to Pay
+          </span>
           {previewUrl ? (
             <img
               src={previewUrl}
               alt="Store GCash QR Preview"
-              className="h-40 w-40 rounded-xl border border-slate-200 bg-white object-contain p-1"
+              className="h-40 w-40 rounded-xl border border-slate-200 bg-white object-contain p-1.5"
             />
           ) : (
             <div className="grid h-40 w-40 place-items-center rounded-xl border border-dashed border-slate-300 bg-white text-center text-xs text-slate-400">
@@ -192,9 +195,9 @@ export default function GcashQrSettings() {
             </div>
           )}
 
-          <label className="mt-3 inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
+          <label className="mt-3 inline-flex min-h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-950 hover:bg-amber-100">
             <Upload size={14} />
-            <span>{previewUrl ? 'Replace QR' : 'Upload QR'}</span>
+            <span>{previewUrl ? 'Replace QR' : 'Upload QR Code'}</span>
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp"
@@ -215,7 +218,7 @@ export default function GcashQrSettings() {
               value={accountName}
               onChange={(e) => setAccountName(e.target.value)}
               placeholder="e.g. ELENA SANTOS / NANAY NENA STORE"
-              className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 px-4 text-sm font-normal outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100"
+              className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 px-4 text-base font-normal outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm"
             />
           </label>
 

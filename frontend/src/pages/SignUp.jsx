@@ -146,12 +146,12 @@ export default function SignUp() {
 
   return (
     <main className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 py-8 sm:px-8">
-      <section className="w-full max-w-lg rounded-3xl border border-slate-100 bg-white p-5 shadow-soft sm:p-9">
+      <section className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-5 shadow-soft sm:p-9">
         <Link to="/login" className="mb-6 flex items-center gap-3">
-          <img src="/icons/grosari-icon-192-v2.png" alt="" className="h-12 w-12 rounded-xl bg-sari-50 p-1" />
+          <img src="/icons/grosari-icon-192-v2.png" alt="" className="h-12 w-12 rounded-xl border border-emerald-200 bg-sari-50 p-1" />
           <span>
-            <span className="block font-black text-slate-900">Grosari POS</span>
-            <span className="text-xs text-slate-500">New Store Owner Sign Up</span>
+            <span className="block font-black text-slate-950">Grosari POS</span>
+            <span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">New Store Owner Sign Up</span>
           </span>
         </Link>
 

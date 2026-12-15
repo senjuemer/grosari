@@ -65,24 +65,41 @@ export default function Sales() {
     [filtered, safePage],
   )
 
+  const totalFilteredCentavos = useMemo(
+    () => filtered.reduce((sum, sale) => sum + (Number(sale.totalCentavos) || 0), 0),
+    [filtered],
+  )
+
   return (
-    <main className="mx-auto max-w-[1400px] p-4 lg:p-8">
+    <main className="mx-auto max-w-[1400px] p-4 lg:p-6">
       <PageHeader
+        eyebrow="Sales Ledger"
         title="Sales & Transactions"
         description="Search completed store sales and reprint customer receipts."
       />
 
-      <label className="mb-4 flex max-w-lg items-center gap-3 rounded-xl border border-slate-200 bg-white px-4">
+      <section className="mb-5 grid gap-3 sm:grid-cols-2">
+        <article className="rounded-2xl bg-gradient-to-br from-sari-700 to-emerald-800 p-4 text-white shadow-soft">
+          <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-100">Matching Sales Volume</p>
+          <p className="mt-1 text-2xl font-black tabular-nums">{formatPeso(totalFilteredCentavos)}</p>
+        </article>
+        <article className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-950 shadow-sm">
+          <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-800">Completed Receipts</p>
+          <p className="mt-1 text-2xl font-black tabular-nums">{filtered.length}</p>
+        </article>
+      </section>
+
+      <label className="mb-4 flex min-h-11 max-w-lg items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 shadow-sm focus-within:border-sari-600 focus-within:ring-2 focus-within:ring-sari-100">
         <Search size={18} className="text-slate-400" />
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          className="w-full py-3 text-sm outline-none"
+          className="w-full py-2.5 text-base outline-none sm:text-sm"
           placeholder="Search receipt, transaction, cashier, or payment"
         />
       </label>
 
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="hidden grid-cols-[1.4fr_1.4fr_1fr_1fr_90px] gap-4 border-b bg-slate-50 px-5 py-3 text-xs font-bold uppercase tracking-wider text-slate-400 md:grid">
           <span>Receipt</span><span>Date</span><span>Payment</span><span>Total</span><span />
         </div>
@@ -94,15 +111,15 @@ export default function Sales() {
             storeId: user?.storeId,
           })
           return (
-          <article key={sale.id} className="grid gap-2 border-b border-slate-100 p-4 last:border-0 md:grid-cols-[1.4fr_1.4fr_1fr_1fr_90px] md:items-center md:gap-4 md:px-5">
+          <article key={sale.id} className="grid gap-2 border-b border-slate-100 p-4 last:border-0 hover:bg-slate-50/70 md:grid-cols-[1.4fr_1.4fr_1fr_1fr_90px] md:items-center md:gap-4 md:px-5">
             <div>
-              <p className="text-sm font-bold">{sale.receiptNumber}</p>
-              <p className="text-[11px] text-slate-400">{cashierDisplay}</p>
+              <p className="text-sm font-bold text-slate-900">{sale.receiptNumber}</p>
+              <p className="text-[11px] text-slate-500">{cashierDisplay}</p>
             </div>
-            <p className="text-sm text-slate-500">{new Date(sale.createdAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })}</p>
-            <p className="text-sm font-semibold uppercase text-slate-600">{sale.paymentMethod}</p>
-            <p className="font-black text-sari-700">{formatPeso(sale.totalCentavos)}</p>
-            <button onClick={() => setSelected(sale)} className="flex items-center justify-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold hover:bg-slate-50">
+            <p className="text-sm tabular-nums text-slate-600">{new Date(sale.createdAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })}</p>
+            <p className="text-xs font-extrabold uppercase tracking-wide text-slate-700">{sale.paymentMethod}</p>
+            <p className="font-black tabular-nums text-sari-700">{formatPeso(sale.totalCentavos)}</p>
+            <button onClick={() => setSelected(sale)} className="flex min-h-10 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:border-sari-300 hover:bg-sari-50 hover:text-sari-800">
               <Printer size={14} /> View
             </button>
           </article>

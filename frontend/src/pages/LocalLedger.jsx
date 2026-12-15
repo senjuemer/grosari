@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { LoaderCircle, Plus, Search, Trash2, X } from 'lucide-react'
+import ConfirmDialog from '../components/common/ConfirmDialog'
 import PageHeader from '../components/common/PageHeader'
 import { updateScopedRecord } from '../database/localDb'
 import { useAuth } from '../context/AuthContext'
@@ -54,6 +55,8 @@ function StoreLedgerView({ type }) {
   const [form, setForm] = useState({})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [deleting, setDeleting] = useState(false)
 
   useEffect(() => {
     if (!query) {
@@ -147,17 +150,25 @@ function StoreLedgerView({ type }) {
     await load()
   }
 
-  const remove = async (record) => {
+  const requestRemove = (record) => {
     if (record.source === 'cloud' || record.syncStatus === 'SYNCED') {
       setError('Cloud-confirmed records are preserved for financial and store audit integrity.')
       return
     }
-    if (!window.confirm('Delete this unsynced local record?')) return
+    setDeleteTarget(record)
+  }
+
+  const confirmRemove = async () => {
+    if (!deleteTarget) return
+    setDeleting(true)
     try {
-      await removeLocalUnsyncedRecord({ user, id: record.id })
+      await removeLocalUnsyncedRecord({ user, id: deleteTarget.id })
+      setDeleteTarget(null)
       await load()
     } catch (err) {
       setError(err?.message || 'Could not delete record.')
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -187,27 +198,27 @@ function StoreLedgerView({ type }) {
       {error && <p role="alert" className="mb-4 rounded-xl bg-rose-50 p-3 text-sm font-bold text-rose-700">{error}</p>}
 
       {config.fields.some((f) => f.money) && (
-        <div className="mb-4 rounded-2xl border border-emerald-100 bg-emerald-50 p-4">
-          <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+        <div className="mb-4 rounded-2xl bg-gradient-to-br from-sari-700 to-emerald-800 p-4 text-white shadow-soft">
+          <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-100">
             {config.status ? 'Outstanding total' : (user?.storeRole !== 'owner' && type === 'eload' ? 'My recorded total' : 'Recorded total')}
           </p>
-          <p className="mt-1 text-2xl font-black text-emerald-900">{formatPeso(total)}</p>
+          <p className="mt-1 text-2xl font-black tabular-nums">{formatPeso(total)}</p>
         </div>
       )}
 
-      <label className="mb-4 flex max-w-lg items-center gap-3 rounded-xl border border-slate-200 bg-white px-4">
+      <label className="mb-4 flex min-h-11 max-w-lg items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 shadow-sm focus-within:border-sari-600 focus-within:ring-2 focus-within:ring-sari-100">
         <Search size={18} className="text-slate-400" />
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          className="w-full py-3 text-sm outline-none"
+          className="w-full py-2.5 text-base outline-none sm:text-sm"
           placeholder={`Search ${config.title.toLowerCase()}`}
         />
       </label>
 
       <div className="space-y-3">
         {pagedRecords.length ? pagedRecords.map((record) => (
-          <article key={`${record.source || 'local'}-${record.id}`} className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
+          <article key={`${record.source || 'local'}-${record.id}`} className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-bold">{record.name}</p>
@@ -230,17 +241,17 @@ function StoreLedgerView({ type }) {
                 {Number.isSafeInteger(record.costCentavos) && ` · Cost ${formatPeso(record.costCentavos)}`}
               </p>
             </div>
-            {record.amountCentavos != null && <p className="font-black text-sari-700">{formatPeso(record.amountCentavos)}</p>}
+            {record.amountCentavos != null && <p className="font-black tabular-nums text-sari-700">{formatPeso(record.amountCentavos)}</p>}
             {config.status && (
               <button
                 onClick={() => toggleStatus(record)}
-                className={`rounded-full px-3 py-1 text-xs font-bold ${record.status === 'paid' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}
+                className={`rounded-full px-3 py-1 text-xs font-bold ${record.status === 'paid' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-900'}`}
               >
                 {record.status === 'paid' ? 'Paid' : 'Mark paid'}
               </button>
             )}
             {record.source !== 'cloud' && record.syncStatus !== 'SYNCED' && (
-              <button onClick={() => void remove(record)} className="self-end rounded-lg p-2 text-rose-50 sm:self-auto" aria-label="Delete record">
+              <button onClick={() => requestRemove(record)} className="self-end rounded-lg p-2 text-rose-600 hover:bg-rose-50 sm:self-auto" aria-label="Delete record">
                 <Trash2 size={17} />
               </button>
             )}
@@ -279,7 +290,7 @@ function StoreLedgerView({ type }) {
                     <select
                       value={form[field.key] || field.options[0]}
                       onChange={(e) => setForm({ ...form, [field.key]: e.target.value })}
-                      className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 font-normal outline-none"
+                      className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-base font-normal outline-none focus:border-sari-600 sm:text-sm"
                     >
                       {field.options.map((option) => <option key={option}>{option}</option>)}
                     </select>
@@ -292,7 +303,7 @@ function StoreLedgerView({ type }) {
                       step={field.type === 'number' ? '.01' : undefined}
                       value={form[field.key] || ''}
                       onChange={(e) => setForm({ ...form, [field.key]: e.target.value })}
-                      className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-3 font-normal outline-none focus:border-sari-600"
+                      className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-base font-normal outline-none focus:border-sari-600 sm:text-sm"
                     />
                   )}
                 </label>
@@ -305,6 +316,15 @@ function StoreLedgerView({ type }) {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete unsynced local record?"
+        description={`Remove "${deleteTarget?.name || 'this record'}" from local browser storage?`}
+        confirmLabel="Delete record"
+        busy={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmRemove()}
+      />
     </main>
   )
 }

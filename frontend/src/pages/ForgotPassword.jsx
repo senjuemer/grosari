@@ -181,16 +181,16 @@ export default function ForgotPassword() {
 
   return (
     <main className="flex min-h-dvh items-center justify-center bg-slate-50 px-5 py-10 sm:px-8">
-      <section className="w-full max-w-md rounded-3xl border border-slate-100 bg-white p-5 shadow-soft sm:p-9">
+      <section className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 shadow-soft sm:p-9">
         <Link to="/login" className="mb-6 inline-flex items-center gap-2 text-sm font-semibold text-slate-500 hover:text-sari-700">
           <ArrowLeft size={17} /> Back to sign in
         </Link>
 
         <div className="mb-6">
-          <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl bg-sari-50 text-sari-700">
+          <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl border border-amber-300 bg-amber-50 text-amber-900">
             <KeyRound size={22} />
           </div>
-          <p className="text-xs font-extrabold uppercase tracking-widest text-sari-700">
+          <p className="inline-block rounded-full bg-sari-50 px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-widest text-sari-700">
             Step {step} of 3
           </p>
           <h1 className="mt-1 text-3xl font-black tracking-tight text-slate-950">

@@ -66,12 +66,12 @@ function BusinessClock() {
 
   const formatted = formatManilaDateTime(now)
   return (
-    <div role="group" aria-label="Philippine date and time" className="shrink-0 text-right leading-tight">
-      <time dateTime={formatted.iso} className="block text-[10px] font-semibold text-slate-700 sm:text-xs">
+    <div role="group" aria-label="Philippine date and time" className="hidden shrink-0 text-right leading-tight xs:block sm:block">
+      <time dateTime={formatted.iso} className="block text-[10px] font-semibold text-emerald-100 sm:text-xs">
         <span className="sm:hidden">{formatted.shortDate}</span>
         <span className="hidden sm:inline">{formatted.date}</span>
       </time>
-      <time dateTime={formatted.iso} className="mt-1 block whitespace-nowrap text-[10px] text-slate-500 sm:text-xs">
+      <time dateTime={formatted.iso} className="mt-0.5 block whitespace-nowrap text-[10px] font-bold tabular-nums text-white sm:text-xs">
         {formatted.time}
       </time>
     </div>
@@ -160,16 +160,33 @@ export default function Header({
 
   const initials = userProfile?.initials || (formatFullName(user) || user?.username || 'U').slice(0, 2).toUpperCase()
   const profileDisplayName = userProfile?.displayName || formatFullName(user) || (user?.username ? `@${user.username}` : '') || user?.mobileNumber || 'User'
-  return <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-    <div className="flex h-[100px] items-center gap-2 px-3 lg:h-[104px] lg:px-8">
-      <div className="flex min-w-0 flex-1 items-center lg:hidden">
-        <img src="/grosari-logo.png" className="h-14 max-w-[120px] sm:max-w-[150px] shrink-0 object-contain" alt="Grosari POS"/>
+  const storeName = storeProfile?.storeName || user?.storeName || 'Grosari Store'
+  const isOwnerRole = user?.storeRole === 'owner' || user?.role === 'admin'
+  const roleLabel = isOwnerRole ? 'Owner (Admin)' : 'Cashier'
+
+  return <header className="sticky top-0 z-30 border-b border-emerald-900/20 bg-gradient-to-r from-emerald-800 via-sari-700 to-emerald-700 text-white shadow-sm">
+    <div className="flex h-14 items-center gap-2 px-3 sm:h-16 lg:px-6">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5 lg:hidden">
+        <span className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-xl bg-white p-1 shadow-sm">
+          <img src="/icons/grosari-icon-192-v2.png" className="h-full w-full object-contain" alt="Grosari POS"/>
+        </span>
+        <div className="min-w-0">
+          <p className="truncate text-sm font-black leading-tight text-white">{storeName}</p>
+          <span className="inline-block rounded-full bg-amber-400 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-slate-950">
+            {isOwnerRole ? 'Owner' : 'Cashier'}
+          </span>
+        </div>
       </div>
-      <div className="hidden min-w-0 flex-1 items-center gap-4 lg:flex">
-        <span className="max-w-52 truncate text-sm text-slate-400">{storeProfile?.storeName || user?.storeName || 'Workspace'}</span>
-        <ChevronRight size={16} className="text-slate-400"/>
-        <span className="text-sm font-semibold text-slate-800">{title}</span>
+
+      <div className="hidden min-w-0 flex-1 items-center gap-2.5 lg:flex">
+        <span className="max-w-52 truncate text-sm font-bold text-white">{storeName}</span>
+        <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold tracking-wide ${isOwnerRole ? 'bg-amber-400 text-slate-950' : 'bg-emerald-950/40 text-emerald-100 border border-emerald-400/30'}`}>
+          {roleLabel}
+        </span>
+        <ChevronRight size={15} className="shrink-0 text-emerald-200/80"/>
+        <span className="truncate text-sm font-semibold text-emerald-50">{title}</span>
       </div>
+
       <div className="flex items-center gap-1.5 sm:gap-2">
         {syncEnabled && (
           <button
@@ -179,14 +196,23 @@ export default function Header({
             aria-label="Open synchronization center"
             className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
               syncState === 'failed'
-                ? 'border-rose-200 bg-rose-50 text-rose-700'
+                ? 'border-rose-300/60 bg-rose-950/60 text-rose-100'
                 : !online || syncState === 'offline' || syncState === 'offline-pending'
-                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  ? 'border-amber-300/60 bg-amber-400/20 text-amber-100'
                   : syncState === 'syncing'
-                    ? 'border-blue-200 bg-blue-50 text-blue-700'
-                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    ? 'border-sky-300/50 bg-sky-950/40 text-sky-100'
+                    : 'border-emerald-400/30 bg-emerald-950/35 text-emerald-100'
             }`}
           >
+            <span className={`h-1.5 w-1.5 rounded-full ${
+              syncState === 'failed'
+                ? 'bg-rose-400'
+                : !online || syncState === 'offline' || syncState === 'offline-pending'
+                  ? 'bg-amber-300'
+                  : syncState === 'syncing'
+                    ? 'bg-sky-300'
+                    : 'bg-emerald-400'
+            }`} aria-hidden="true"/>
             {syncState === 'syncing'
               ? 'Syncing…'
               : !online || syncState === 'offline' || syncState === 'offline-pending'
@@ -204,19 +230,20 @@ export default function Header({
             onClick={onSyncNow}
             title="Synchronize now"
             aria-label="Synchronize now"
-            className="rounded-lg p-1.5 text-sari-600 hover:bg-sari-50"
+            className="grid h-9 w-9 place-items-center rounded-xl bg-emerald-950/30 text-emerald-100 transition hover:bg-emerald-950/50 hover:text-white"
           >
             <RefreshCw size={15} className={syncState === 'syncing' ? 'animate-spin' : ''}/>
           </button>
         )}
       </div>
-      <div className="hidden h-8 w-px bg-slate-200 lg:block"/>
-      {Array.isArray(user?.memberships) && user.memberships.length > 1 && <button onClick={() => navigate('/stores')} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Switch store</button>}
+
+      <div className="hidden h-6 w-px bg-emerald-500/40 lg:block"/>
+      {Array.isArray(user?.memberships) && user.memberships.length > 1 && <button onClick={() => navigate('/stores')} className="rounded-xl border border-emerald-400/40 bg-emerald-950/30 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-950/50">Switch store</button>}
       <BusinessClock />
-      <button onClick={() => setPanel(panel === 'notifications' ? null : 'notifications')} className="relative rounded-xl p-2.5 text-slate-500 hover:bg-slate-50" aria-label={`Notifications (${totalBadgeCount} unread)`}><Bell size={21}/>{totalBadgeCount > 0 && <span className="absolute right-1.5 top-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-rose-600 px-1 text-[10px] font-black text-white">{totalBadgeCount > 9 ? '9+' : totalBadgeCount}</span>}</button>
-      <button onClick={() => setPanel(panel === 'profile' ? null : 'profile')} aria-label={`Profile: ${user?.username ? `@${user.username}` : (user?.email || profileDisplayName)}`} aria-expanded={panel === 'profile'} className="flex items-center gap-2 rounded-xl p-1.5 text-left hover:bg-slate-50">{userProfile?.avatarUrl ? <img src={userProfile.avatarUrl} alt={profileDisplayName} className="h-10 w-10 rounded-full border-4 border-slate-50 object-cover"/> : <span className="grid h-10 w-10 place-items-center rounded-full border-4 border-slate-50 bg-sari-50 text-xs font-bold text-sari-800">{initials}</span>}<span className="hidden lg:block"><span className="block max-w-44 truncate text-sm font-bold text-slate-900">{profileDisplayName}</span><span className="block text-[11px] text-slate-400">{user?.username ? `@${user.username}` : (user?.storeRole || user?.role)}</span></span><ChevronDown size={16} className="hidden text-slate-400 lg:ml-1 lg:block"/></button>
+      <button onClick={() => setPanel(panel === 'notifications' ? null : 'notifications')} className="relative grid h-10 w-10 place-items-center rounded-xl text-emerald-50 transition hover:bg-emerald-950/30 hover:text-white" aria-label={`Notifications (${totalBadgeCount} unread)`}><Bell size={20}/>{totalBadgeCount > 0 && <span className="absolute right-1 top-1 grid h-4 min-w-4 place-items-center rounded-full bg-amber-400 px-1 text-[10px] font-black text-slate-950 shadow-sm">{totalBadgeCount > 9 ? '9+' : totalBadgeCount}</span>}</button>
+      <button onClick={() => setPanel(panel === 'profile' ? null : 'profile')} aria-label={`Profile: ${user?.username ? `@${user.username}` : (user?.email || profileDisplayName)}`} aria-expanded={panel === 'profile'} className="flex items-center gap-2 rounded-xl p-1 text-left transition hover:bg-emerald-950/30">{userProfile?.avatarUrl ? <img src={userProfile.avatarUrl} alt={profileDisplayName} className="h-9 w-9 rounded-full border-2 border-emerald-300/60 object-cover"/> : <span className="grid h-9 w-9 place-items-center rounded-full border-2 border-emerald-300/60 bg-white text-xs font-black text-sari-800">{initials}</span>}<span className="hidden lg:block"><span className="block max-w-40 truncate text-sm font-bold text-white">{profileDisplayName}</span><span className="block text-[11px] text-emerald-100/90">{user?.username ? `@${user.username}` : (user?.storeRole || user?.role)}</span></span><ChevronDown size={15} className="hidden text-emerald-100 lg:block"/></button>
     </div>
-    {panel && <><button aria-label="Close menu" onClick={() => setPanel(null)} className="fixed inset-0 top-[100px] z-30 cursor-default bg-transparent lg:top-[104px]"/><div className={`absolute right-3 top-[92px] z-40 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl lg:right-8 lg:top-[94px] ${panel === 'notifications' ? 'w-[calc(100vw-1.5rem)] max-w-sm' : 'w-72'}`}>{panel === 'notifications' ? <>
+    {panel && <><button aria-label="Close menu" onClick={() => setPanel(null)} className="fixed inset-0 top-14 z-30 cursor-default bg-transparent sm:top-16"/><div className={`absolute right-3 top-[60px] z-40 rounded-2xl border border-slate-200 bg-white p-3 text-slate-900 shadow-xl sm:top-[68px] lg:right-6 ${panel === 'notifications' ? 'w-[calc(100vw-1.5rem)] max-w-sm' : 'w-72'}`}>{panel === 'notifications' ? <>
       <div className="flex items-center justify-between border-b border-slate-100 px-2 pb-2">
         <div>
           <p className="font-bold text-slate-900">Notifications</p>
@@ -252,7 +279,7 @@ export default function Header({
         {notifications.map((item) => {
           const { Icon, tone } = notificationStyle(item.type, item.severity)
           return (
-            <div key={item.id} className={`group relative flex items-start gap-2.5 rounded-xl border p-2.5 transition ${item.read ? 'border-slate-100 bg-white opacity-75' : 'border-slate-200 bg-slate-50/70 shadow-xs'}`}>
+            <div key={item.id} className={`group relative flex items-start gap-2.5 rounded-xl border p-2.5 transition ${item.read ? 'border-slate-100 bg-white opacity-75' : 'border-slate-200 bg-slate-50/70 shadow-sm'}`}>
               <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg border ${tone}`}><Icon size={15}/></span>
               <button type="button" onClick={() => handleOpenNotification(item)} className="min-w-0 flex-1 text-left">
                 <div className="flex items-center justify-between gap-2">

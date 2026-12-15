@@ -176,8 +176,9 @@ export default function Login() {
           />
         </Link>
         <div className="relative max-w-xl">
-          <p className="mb-5 text-xs font-extrabold uppercase tracking-[0.2em] text-emerald-200">
-            Your store, in sync
+          <p className="mb-4 inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-amber-400/15 px-3 py-1 text-xs font-extrabold uppercase tracking-[0.18em] text-amber-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-300" aria-hidden="true" />
+            Sari-Sari Store &amp; Grocery POS
           </p>
           <h1 className="text-5xl font-black leading-tight xl:text-6xl">
             A simpler way to run your negosyo.

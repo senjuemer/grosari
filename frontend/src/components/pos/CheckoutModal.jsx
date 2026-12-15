@@ -11,13 +11,19 @@ import { useStoreGcashQr } from '../../services/gcashQrStorage'
 import { formatLocalDateTimeInput, isValidGcashReference13, normalizeScannedGcashReference, parseGcashReceiptText } from '../../utils/gcashReceiptParser'
 import GcashReceiptScanner from '../ledger/GcashReceiptScanner'
 
-export default function CheckoutModal({ open, onClose, onSuccess }) {
+export default function CheckoutModal({
+  open,
+  initialPaymentMethod = 'cash',
+  initialAmount = '',
+  onClose,
+  onSuccess,
+}) {
   const { cart, products, total, clearCart, refreshProducts, setNotice } = usePOS()
   const { user } = useAuth()
   const storeGcashQr = useStoreGcashQr(user)
 
-  const [paymentMethod, setPaymentMethod] = useState('cash')
-  const [amount, setAmount] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState(initialPaymentMethod)
+  const [amount, setAmount] = useState(initialAmount)
 
   // GCash confirmation state
   const [gcashRef, setGcashRef] = useState('')
@@ -52,6 +58,14 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
 
   useEffect(() => {
     if (open && !attempt.current) attempt.current = createSaleAttempt()
+    if (open) {
+      setPaymentMethod(initialPaymentMethod || 'cash')
+      setAmount(initialAmount || '')
+      if (initialPaymentMethod === 'gcash') {
+        setGcashAmount((total / 100).toFixed(2))
+        setGcashReceiptAt(formatLocalDateTimeInput(new Date()))
+      }
+    }
     if (open && Array.isArray(cart?.items) && cart.items.length > 0) {
       const initialShortages = getLocalStockShortages({ cart, products })
       if (initialShortages.length) setStockWarning(initialShortages)
@@ -69,7 +83,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
       setStockWarning([])
       setError('')
     }
-  }, [open, cart, products])
+  }, [open, cart, products, initialPaymentMethod, initialAmount, total])
 
   const normalizedRef = useMemo(() => normalizeScannedGcashReference(gcashRef), [gcashRef])
   const refValid13 = useMemo(() => isValidGcashReference13(gcashRef), [gcashRef])
@@ -234,7 +248,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
         <div className="flex items-start justify-between">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-sari-700">Checkout</p>
-            <h2 className="text-2xl font-black">{formatPeso(total)}</h2>
+            <h2 className="text-2xl font-black tabular-nums text-slate-950">{formatPeso(total)}</h2>
             <p className="mt-1 text-xs text-slate-500">Choose Cash or verified GCash payment.</p>
           </div>
           <button
@@ -256,7 +270,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
               setPaymentMethod('cash')
               setError('')
             }}
-            className={`rounded-lg py-2.5 transition ${paymentMethod === 'cash' ? 'bg-white text-sari-800 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+            className={`rounded-lg py-2.5 transition ${paymentMethod === 'cash' ? 'bg-white text-sari-800 shadow-sm' : 'text-slate-500 hover:text-slate-800'
               }`}
           >
             Cash
@@ -270,7 +284,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
               if (!gcashAmount) setGcashAmount((total / 100).toFixed(2))
               if (!gcashReceiptAt) setGcashReceiptAt(formatLocalDateTimeInput(new Date()))
             }}
-            className={`rounded-lg py-2.5 transition ${paymentMethod === 'gcash' ? 'bg-white text-sari-800 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+            className={`rounded-lg py-2.5 transition ${paymentMethod === 'gcash' ? 'bg-white text-sari-800 shadow-sm' : 'text-slate-500 hover:text-slate-800'
               }`}
           >
             GCash QR
@@ -300,7 +314,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
                   key={value}
                   type="button"
                   onClick={() => setAmount(String(value))}
-                  className="rounded-full bg-slate-100 px-4 py-2 text-sm font-bold text-slate-700"
+                  className="rounded-full border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-extrabold tabular-nums text-amber-950 hover:bg-amber-100"
                 >
                   ₱{value}
                 </button>
@@ -308,7 +322,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
             </div>
             <div className={`mt-5 rounded-2xl p-4 ${amountCentavos >= total ? 'bg-sari-50' : 'bg-amber-50'}`}>
               <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Change</p>
-              <p className={`text-2xl font-black ${amountCentavos >= total ? 'text-sari-700' : 'text-amber-700'}`}>
+              <p className={`text-2xl font-black tabular-nums ${amountCentavos >= total ? 'text-sari-700' : 'text-amber-800'}`}>
                 {amountCentavos >= total ? formatPeso(amountCentavos - total) : 'Insufficient payment'}
               </p>
             </div>
@@ -375,7 +389,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
                   value={gcashRef}
                   onChange={(e) => setGcashRef(e.target.value)}
                   placeholder="13-digit GCash Ref. No."
-                  className="mt-1 min-h-10 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-sm font-bold outline-none focus:border-sari-600"
+                  className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-base font-bold outline-none focus:border-sari-600 sm:text-sm"
                 />
               </div>
 
@@ -387,7 +401,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
                     value={gcashSender}
                     onChange={(e) => setGcashSender(e.target.value)}
                     placeholder="e.g. MA*** A."
-                    className="mt-1 min-h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sari-600"
+                    className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base outline-none focus:border-sari-600 sm:text-sm"
                   />
                 </label>
 
@@ -400,7 +414,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
                     value={gcashAmount}
                     onChange={(e) => setGcashAmount(e.target.value)}
                     placeholder={(total / 100).toFixed(2)}
-                    className="mt-1 min-h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold outline-none focus:border-sari-600"
+                    className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base font-bold tabular-nums outline-none focus:border-sari-600 sm:text-sm"
                   />
                 </label>
               </div>
@@ -421,7 +435,7 @@ export default function CheckoutModal({ open, onClose, onSuccess }) {
                   type="datetime-local"
                   value={gcashReceiptAt}
                   onChange={(e) => setGcashReceiptAt(e.target.value)}
-                  className="mt-1 min-h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold outline-none focus:border-sari-600"
+                  className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base font-semibold outline-none focus:border-sari-600 sm:text-xs"
                 />
               </div>
 

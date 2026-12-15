@@ -4,16 +4,20 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
+  BarChart3,
   CheckCircle2,
+  CircleDollarSign,
   CreditCard,
   Package,
   PhilippinePeso,
   ReceiptText,
   RefreshCw,
   ShoppingBasket,
+  Smartphone,
   TrendingUp,
   UserRound,
   UsersRound,
+  WalletCards,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import DateRangeDropdown from '../components/common/DateRangeDropdown'
@@ -100,27 +104,16 @@ export default function Dashboard() {
 
   const kpis = snapshot?.kpis
 
-  const kpiCards = useMemo(() => {
+  const secondaryKpis = useMemo(() => {
     if (!kpis) return []
-    const items = [
-      {
-        label: isOwner ? 'Total Sales' : 'My Sales',
-        value: formatPeso(kpis.totalSalesCentavos),
-        change: kpis.totalSalesChange,
-        sub: hostedSyncEnabled
-          ? `${snapshot.confirmedSalesCount} synced · ${snapshot.pendingSalesCount} pending`
-          : `${kpis.completedTransactions} local transactions`,
-        icon: PhilippinePeso,
-        color: 'bg-emerald-50 text-emerald-700',
-        to: '/sales',
-      },
+    return [
       {
         label: 'Transactions',
         value: kpis.completedTransactions,
         change: kpis.transactionsChange,
         sub: `${kpis.completedTransactions} completed in ${range.label}`,
         icon: ReceiptText,
-        color: 'bg-blue-50 text-blue-700',
+        color: 'bg-sky-50 text-sky-700',
         to: '/sales',
       },
       {
@@ -129,7 +122,7 @@ export default function Dashboard() {
         change: kpis.avgTransactionChange,
         sub: 'Average completed sale',
         icon: TrendingUp,
-        color: 'bg-teal-50 text-teal-700',
+        color: 'bg-sari-50 text-sari-700',
         to: '/sales',
       },
       ...(isOwner ? [{
@@ -147,7 +140,7 @@ export default function Dashboard() {
         change: null,
         sub: `${kpis.outOfStockCount || 0} out of stock`,
         icon: AlertTriangle,
-        color: kpis.lowStockCount > 0 ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700',
+        color: kpis.lowStockCount > 0 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-50 text-emerald-700',
         to: isOwner ? '/inventory' : '/pos',
       },
       {
@@ -160,13 +153,27 @@ export default function Dashboard() {
         to: isOwner ? '/inventory' : '/pos',
       },
     ]
-    return items
-  }, [hostedSyncEnabled, isOwner, kpis, range.label, snapshot])
+  }, [isOwner, kpis, range.label])
+
+  const mobileQuickTiles = useMemo(() => [
+    { label: 'POS Sell', to: '/pos', icon: ShoppingBasket, tone: 'bg-sari-50 text-sari-700 border-emerald-200' },
+    { label: 'Utang Credit', to: '/utang', icon: WalletCards, tone: 'bg-amber-50 text-amber-900 border-amber-300' },
+    { label: 'GCash', to: '/gcash', icon: CircleDollarSign, tone: 'bg-sky-50 text-sky-700 border-sky-200' },
+    { label: 'e-Load', to: '/gcash', icon: Smartphone, tone: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+    isOwner
+      ? { label: 'Manage Stock', to: '/inventory', icon: Package, tone: 'bg-violet-50 text-violet-700 border-violet-200' }
+      : { label: 'Sales', to: '/sales', icon: ReceiptText, tone: 'bg-violet-50 text-violet-700 border-violet-200' },
+    isOwner
+      ? { label: 'Reports', to: '/reports', icon: BarChart3, tone: 'bg-slate-100 text-slate-800 border-slate-200' }
+      : { label: 'Customers', to: '/customers', icon: UsersRound, tone: 'bg-slate-100 text-slate-800 border-slate-200' },
+  ], [isOwner])
+
+  const digitalVolumeCentavos = (kpis?.gcashCashInCentavos || 0) + (kpis?.gcashCashOutCentavos || 0) + (kpis?.eloadSalesCentavos || 0)
 
   return (
-    <main className="mx-auto max-w-[1440px] p-4 lg:p-8">
-      {/* Modern Analytics Header */}
-      <header className="mb-6 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs">
+    <main className="mx-auto max-w-[1440px] p-4 lg:p-6">
+      {/* Analytics Header */}
+      <header className="mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -210,14 +217,14 @@ export default function Dashboard() {
               type="button"
               disabled={refreshing}
               onClick={() => loadData({ syncFirst: hostedSyncEnabled })}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
             >
               <RefreshCw size={15} className={refreshing ? 'animate-spin text-sari-700' : ''} />
               <span>{refreshing ? (hostedSyncEnabled ? 'Syncing…' : 'Refreshing…') : hostedSyncEnabled ? 'Sync & Refresh' : 'Refresh data'}</span>
             </button>
             <Link
               to="/pos"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sari-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-sari-800 shadow-xs"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-sari-700 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-sari-800"
             >
               <ShoppingBasket size={15} />
               <span>New sale</span>
@@ -257,46 +264,164 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* KPI Cards Grid */}
+      {/* Top Hero Summary Cards & Secondary KPIs */}
       {loading && !snapshot ? (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {Array.from({ length: 8 }).map((_, i) => (
             <div key={i} className="h-32 animate-pulse rounded-2xl bg-slate-200" />
           ))}
         </div>
-      ) : (
-        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" aria-label="Key Performance Indicators">
-          {kpiCards.map((card) => {
-            const Icon = card.icon
-            const hasChange = card.change !== null && card.change !== undefined
-            const positive = card.change > 0
-            const negative = card.change < 0
-            return (
+      ) : snapshot && kpis ? (
+        <>
+          <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Primary Store Summary">
+            <Link
+              to="/sales"
+              className="group rounded-2xl bg-gradient-to-br from-sari-700 to-emerald-800 p-4 text-white shadow-soft transition hover:from-sari-800 hover:to-emerald-900"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className="grid h-10 w-10 place-items-center rounded-xl bg-white/15 text-amber-300">
+                  <PhilippinePeso size={19} />
+                </span>
+                {kpis.totalSalesChange !== null && kpis.totalSalesChange !== undefined && (
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-black tabular-nums text-slate-950">
+                    {kpis.totalSalesChange > 0 ? <ArrowUpRight size={12} /> : kpis.totalSalesChange < 0 ? <ArrowDownRight size={12} /> : null}
+                    {kpis.totalSalesChange > 0 ? '+' : ''}{kpis.totalSalesChange}%
+                  </span>
+                )}
+              </div>
+              <p className="mt-3 text-[11px] font-extrabold uppercase tracking-wider text-emerald-100">
+                {isOwner ? 'Total Sales' : 'My Sales'}
+              </p>
+              <p className="mt-0.5 text-2xl font-black tabular-nums text-white">{formatPeso(kpis.totalSalesCentavos)}</p>
+              <p className="mt-1 truncate text-[11px] text-emerald-100/90">
+                {hostedSyncEnabled
+                  ? `${snapshot.confirmedSalesCount} synced · ${snapshot.pendingSalesCount} pending`
+                  : `${kpis.completedTransactions} local transactions`}
+              </p>
+            </Link>
+
+            <Link
+              to="/utang"
+              className="group rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-950 shadow-sm transition hover:bg-amber-100/80"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className="grid h-10 w-10 place-items-center rounded-xl bg-amber-400/35 text-amber-950">
+                  <WalletCards size={19} />
+                </span>
+                <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black uppercase text-slate-950">
+                  Credit
+                </span>
+              </div>
+              <p className="mt-3 text-[11px] font-extrabold uppercase tracking-wider text-amber-800">Pending Utang</p>
+              <p className="mt-0.5 text-2xl font-black tabular-nums text-amber-950">{formatPeso(kpis.outstandingUtangCentavos || 0)}</p>
+              <p className="mt-1 truncate text-[11px] font-medium text-amber-800">
+                Collected {formatPeso(kpis.creditCollectionsCentavos || 0)} in period
+              </p>
+            </Link>
+
+            {isOwner && (
               <Link
-                key={card.label}
-                to={card.to}
-                className="group rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition hover:border-sari-200 hover:shadow-sm"
+                to="/reports"
+                className="group rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-sari-300"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className={`grid h-10 w-10 place-items-center rounded-xl ${card.color}`}>
-                    <Icon size={19} />
+                  <span className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-50 text-sari-700">
+                    <TrendingUp size={19} />
                   </span>
-                  {hasChange && (
-                    <span className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-bold ${positive ? 'bg-emerald-50 text-emerald-700' : negative ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-600'
-                      }`}>
-                      {positive ? <ArrowUpRight size={12} /> : negative ? <ArrowDownRight size={12} /> : null}
-                      {positive ? '+' : ''}{card.change}%
-                    </span>
-                  )}
                 </div>
-                <p className="mt-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-400">{card.label}</p>
-                <p className="mt-0.5 text-xl font-black text-slate-900 group-hover:text-sari-800">{card.value}</p>
-                <p className="mt-1 truncate text-[11px] text-slate-500">{card.sub}</p>
+                <p className="mt-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">Net Profit</p>
+                <p className="mt-0.5 text-2xl font-black tabular-nums text-slate-950">
+                  {kpis.netProfitCentavos != null ? formatPeso(kpis.netProfitCentavos) : '—'}
+                </p>
+                <p className="mt-1 truncate text-[11px] text-slate-500">
+                  {kpis.hasReliableCostData ? `${kpis.costCoveragePercent}% item cost coverage` : 'Add purchase cost in Inventory'}
+                </p>
               </Link>
-            )
-          })}
-        </section>
-      )}
+            )}
+
+            <Link
+              to="/gcash"
+              className="group rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-sari-300"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className="grid h-10 w-10 place-items-center rounded-xl bg-sky-50 text-sky-700">
+                  <Smartphone size={19} />
+                </span>
+              </div>
+              <p className="mt-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">GCash &amp; e-Load Volume</p>
+              <p className="mt-0.5 text-2xl font-black tabular-nums text-slate-950">{formatPeso(digitalVolumeCentavos)}</p>
+              <p className="mt-1 truncate text-[11px] text-slate-500">
+                Fees earned: {formatPeso((kpis.gcashServiceFeesCentavos || 0) + (kpis.eloadEarningsCentavos || 0))}
+              </p>
+            </Link>
+          </section>
+
+          {/* Mobile 2x3 Sari-Sari Quick-Action Launcher Grid */}
+          <section className="mt-4 md:hidden" aria-label="Quick module shortcuts">
+            <div className="grid grid-cols-3 gap-2.5">
+              {mobileQuickTiles.map((tile) => {
+                const TileIcon = tile.icon
+                return (
+                  <Link
+                    key={tile.label}
+                    to={tile.to}
+                    className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-2 py-3 text-center shadow-sm active:scale-[0.98]"
+                  >
+                    <span className={`grid h-10 w-10 place-items-center rounded-xl border ${tile.tone}`}>
+                      <TileIcon size={18} />
+                    </span>
+                    <span className="text-[11px] font-extrabold text-slate-800">{tile.label}</span>
+                  </Link>
+                )
+              })}
+            </div>
+          </section>
+
+          {kpis.lowStockCount > 0 && (
+            <div role="status" className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-950">
+              <span className="flex items-center gap-2">
+                <AlertTriangle size={16} className="shrink-0 text-amber-700" />
+                <span>{kpis.lowStockCount} product{kpis.lowStockCount === 1 ? '' : 's'} need restocking ({kpis.outOfStockCount || 0} out of stock).</span>
+              </span>
+              <Link to={isOwner ? '/inventory' : '/pos'} className="font-black text-amber-950 underline">
+                {isOwner ? 'Restock in Inventory →' : 'View products →'}
+              </Link>
+            </div>
+          )}
+
+          <section className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5" aria-label="Key Performance Indicators">
+            {secondaryKpis.map((card) => {
+              const Icon = card.icon
+              const hasChange = card.change !== null && card.change !== undefined
+              const positive = card.change > 0
+              const negative = card.change < 0
+              return (
+                <Link
+                  key={card.label}
+                  to={card.to}
+                  className="group rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-sari-300"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className={`grid h-9 w-9 place-items-center rounded-xl ${card.color}`}>
+                      <Icon size={18} />
+                    </span>
+                    {hasChange && (
+                      <span className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${positive ? 'bg-emerald-50 text-emerald-700' : negative ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                        {positive ? <ArrowUpRight size={12} /> : negative ? <ArrowDownRight size={12} /> : null}
+                        {positive ? '+' : ''}{card.change}%
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">{card.label}</p>
+                  <p className="mt-0.5 text-xl font-black tabular-nums text-slate-950 group-hover:text-sari-800">{card.value}</p>
+                  <p className="mt-1 truncate text-[11px] text-slate-500">{card.sub}</p>
+                </Link>
+              )
+            })}
+          </section>
+        </>
+      ) : null}
 
       {/* Interactive Recharts Analytics Tabs (Lazy Loaded) */}
       {snapshot && (
@@ -307,7 +432,7 @@ export default function Dashboard() {
 
       {/* Owner Cashier & Staff Sales Breakdown (100% Data Consistent) */}
       {isOwner && snapshot && (
-        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 lg:p-6 shadow-xs">
+        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:p-6">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
             <div>
               <div className="flex items-center gap-2">
@@ -332,7 +457,7 @@ export default function Dashboard() {
               {snapshot.records.employees.map((member) => (
                 <div
                   key={member.userId}
-                  className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs hover:border-slate-300 transition"
+                  className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-slate-300"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -398,7 +523,7 @@ export default function Dashboard() {
       )}
 
       {/* Recent Transactions */}
-      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="font-black text-slate-900">Recent transactions</h2>
           <Link to="/sales" className="flex items-center gap-1 text-sm font-bold text-sari-700 hover:text-sari-800">
@@ -420,7 +545,7 @@ export default function Dashboard() {
                   <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold text-slate-600">
                     {hostedSyncEnabled ? sale.syncStatus || 'Pending' : 'Local only'}
                   </span>
-                  <p className="font-black text-sari-700">{formatPeso(sale.totalCentavos)}</p>
+                  <p className="font-black tabular-nums text-sari-700">{formatPeso(sale.totalCentavos)}</p>
                 </div>
               </div>
             ))}

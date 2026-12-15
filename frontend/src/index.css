@@ -3,8 +3,8 @@
 @tailwind utilities;
 
 * { box-sizing: border-box; }
-html { overflow-x: hidden; background: #f8fafc; }
-body { margin: 0; min-width: 0; min-height: 100svh; overflow-x: hidden; color: #0f172a; -webkit-tap-highlight-color: transparent; }
+html { overflow-x: hidden; background: #f8fafc; font-family: 'Inter', ui-sans-serif, system-ui, sans-serif; }
+body { margin: 0; min-width: 0; min-height: 100svh; overflow-x: hidden; color: #0f172a; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; -webkit-tap-highlight-color: transparent; }
 button, input, select { font: inherit; }
 button { touch-action: manipulation; }
 

@@ -724,7 +724,7 @@ export default function UtangLedger() {
             type="button"
             disabled={!canRecordUtang}
             onClick={() => openCreditSaleModal()}
-            className="flex items-center justify-center gap-2 rounded-xl bg-sari-700 px-5 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-sari-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+            className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-sari-700 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-sari-800 disabled:cursor-not-allowed disabled:bg-slate-400"
           >
             <Plus size={18} />
             New Credit / Utang
@@ -743,46 +743,46 @@ export default function UtangLedger() {
 
       {/* KPI Cards */}
       <section className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <article className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+        <article className="rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-sm">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-bold uppercase tracking-wider text-amber-800">Outstanding Utang</p>
+            <p className="text-xs font-extrabold uppercase tracking-wider text-amber-800">Outstanding Utang</p>
             <Wallet size={17} className="text-amber-700" />
           </div>
-          <p className="mt-2 text-2xl font-black text-amber-950">{formatPeso(totalOutstanding)}</p>
+          <p className="mt-2 text-2xl font-black tabular-nums text-amber-950">{formatPeso(totalOutstanding)}</p>
         </article>
-        <article className="rounded-2xl border border-slate-200 bg-white p-4">
+        <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Customers with Utang</p>
             <Users size={17} className="text-slate-500" />
           </div>
-          <p className="mt-2 text-2xl font-black text-slate-900">
+          <p className="mt-2 text-2xl font-black tabular-nums text-slate-900">
             {customersWithDebtCount} <span className="text-xs font-semibold text-slate-400">/ {allGroups.length} total</span>
           </p>
         </article>
-        <article className="rounded-2xl border border-slate-200 bg-white p-4">
+        <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Total Credit Issued</p>
             <ShoppingBag size={17} className="text-sari-700" />
           </div>
-          <p className="mt-2 text-2xl font-black text-slate-900">{formatPeso(totalCreditIssued)}</p>
+          <p className="mt-2 text-2xl font-black tabular-nums text-slate-900">{formatPeso(totalCreditIssued)}</p>
         </article>
-        <article className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+        <article className="rounded-2xl bg-gradient-to-br from-sari-700 to-emerald-800 p-4 text-white shadow-soft">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">Payments Collected</p>
-            <CheckCircle2 size={17} className="text-emerald-700" />
+            <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-100">Payments Collected</p>
+            <CheckCircle2 size={17} className="text-amber-300" />
           </div>
-          <p className="mt-2 text-2xl font-black text-emerald-950">{formatPeso(totalRepaid)}</p>
+          <p className="mt-2 text-2xl font-black tabular-nums">{formatPeso(totalRepaid)}</p>
         </article>
       </section>
 
       {/* Search & Filter */}
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <label className="flex max-w-lg flex-1 items-center gap-3 rounded-xl border border-slate-200 bg-white px-4">
+        <label className="flex min-h-11 max-w-lg flex-1 items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 shadow-sm focus-within:border-sari-600 focus-within:ring-2 focus-within:ring-sari-100">
           <Search size={18} className="text-slate-400" />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            className="w-full py-3 text-sm outline-none"
+            className="w-full py-2.5 text-base outline-none sm:text-sm"
             placeholder="Search customer name, mobile, or purchased product"
           />
         </label>
@@ -811,7 +811,7 @@ export default function UtangLedger() {
       {/* Customer Cards */}
       <div className="space-y-4">
         {pagedGroups.length ? pagedGroups.map((group) => (
-          <article key={group.key} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs sm:p-5">
+          <article key={group.key} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -832,7 +832,7 @@ export default function UtangLedger() {
               </div>
               <div className="text-left sm:text-right">
                 <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Current Balance</p>
-                <p className={`text-xl font-black ${group.outstandingCentavos > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                <p className={`text-xl font-black tabular-nums ${group.outstandingCentavos > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                   {formatPeso(group.outstandingCentavos)}
                 </p>
               </div>
@@ -1329,7 +1329,7 @@ export default function UtangLedger() {
                   setPaymentOperationId(createSecureUuid())
                   setPaymentAmount(event.target.value)
                 }}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 px-4 py-3 font-bold outline-none focus:border-sari-600"
+                className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-200 px-4 py-2.5 text-base font-bold tabular-nums outline-none focus:border-sari-600 sm:text-sm"
               />
             </label>
 

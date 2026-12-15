@@ -56,7 +56,7 @@ export default function DateRangeDropdown({
           aria-haspopup="menu"
           aria-expanded={open}
           aria-label={`Date range: ${activeOption.label}`}
-          className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-2xs transition hover:border-sari-300 hover:bg-slate-50"
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-sm transition hover:border-sari-500 hover:bg-sari-50/50"
         >
           <ListFilter size={15} className="shrink-0 text-sari-700" aria-hidden="true" />
           <span>{activeOption.label}</span>
@@ -103,7 +103,7 @@ export default function DateRangeDropdown({
             aria-label="Custom start date"
             value={customStart}
             onChange={(e) => onCustomStartChange?.(e.target.value)}
-            className="min-h-10 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm outline-none focus:border-sari-600 sm:text-xs"
+            className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-base outline-none focus:border-sari-600 focus:ring-2 focus:ring-sari-100 sm:text-xs"
           />
           <span className="text-xs font-semibold text-slate-400">to</span>
           <input
@@ -111,7 +111,7 @@ export default function DateRangeDropdown({
             aria-label="Custom end date"
             value={customEnd}
             onChange={(e) => onCustomEndChange?.(e.target.value)}
-            className="min-h-10 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm outline-none focus:border-sari-600 sm:text-xs"
+            className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-base outline-none focus:border-sari-600 focus:ring-2 focus:ring-sari-100 sm:text-xs"
           />
         </div>
       )}

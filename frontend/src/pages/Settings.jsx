@@ -21,7 +21,7 @@ const sections = [
   { id: 'integration-guide', label: 'Integration Guide', icon: BookOpen },
 ]
 
-const fieldClass = 'mt-2 min-h-12 w-full rounded-xl border border-slate-200 px-4 text-sm font-normal outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100'
+const fieldClass = 'mt-2 min-h-12 w-full rounded-xl border border-slate-200 px-4 text-base font-normal outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm'
 
 function createStoreForm(profile, user) {
   return {
@@ -176,12 +176,12 @@ export default function SettingsPage() {
           ? 'Manage your personal account, store, staff, and local system information.'
           : 'Manage your personal profile, photo, and password security.'}
       />
-      <div className="mt-5 grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
+      <div className="mt-5 grid gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
         <nav aria-label="Settings sections" aria-orientation="vertical" className="flex flex-col gap-2" role="tablist">
           {visibleSections.map((section) => {
             const Icon = section.icon
             const selected = activeSection === section.id
-            return <button key={section.id} type="button" role="tab" aria-selected={selected} onClick={() => selectSection(section.id)} className={`flex min-h-12 items-center gap-2 rounded-xl px-3 text-left text-xs font-bold transition sm:text-sm ${selected ? 'bg-sari-700 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-600 hover:bg-sari-50 hover:text-sari-800'}`}><Icon size={17} className="shrink-0" /><span>{section.label}</span></button>
+            return <button key={section.id} type="button" role="tab" aria-selected={selected} onClick={() => selectSection(section.id)} className={`flex min-h-12 items-center gap-2.5 rounded-xl px-3.5 text-left text-xs font-bold transition sm:text-sm ${selected ? 'bg-sari-700 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-700 hover:border-sari-300 hover:bg-sari-50 hover:text-sari-800'}`}><Icon size={17} className={`shrink-0 ${selected ? 'text-amber-300' : 'text-sari-700'}`} /><span>{section.label}</span></button>
           })}
         </nav>
 
