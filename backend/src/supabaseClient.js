@@ -1,7 +1,8 @@
 import { createClient } from '@supabase/supabase-js'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const BIGINT_PATTERN = /^[1-9]\d{0,18}$/
+const INT_PATTERN = /^[1-9]\d{0,9}$/
+export const MAX_INT32 = 2_147_483_647
 
 /**
  * Normalizes SUPABASE_SERVICE_ROLE_KEY, supporting both modern `sb_secret_...`
@@ -37,29 +38,33 @@ export function isValidServiceRoleKey(rawKey) {
   return parts.length === 3 && parts.every((part) => part.length > 0)
 }
 
-export function isPositiveBigIntId(value) {
+export function isPositiveIntId(value) {
   if (typeof value === 'number') {
-    return Number.isSafeInteger(value) && value > 0
+    return Number.isSafeInteger(value) && value > 0 && value <= MAX_INT32
   }
   if (typeof value === 'string') {
     const trimmed = value.trim()
-    return BIGINT_PATTERN.test(trimmed)
+    if (!INT_PATTERN.test(trimmed)) return false
+    const num = Number(trimmed)
+    return Number.isSafeInteger(num) && num > 0 && num <= MAX_INT32
   }
   return false
 }
 
-export function toBigIntId(value) {
-  if (!isPositiveBigIntId(value)) return null
-  const num = Number(value)
-  return Number.isSafeInteger(num) ? num : String(value).trim()
+export function toIntId(value) {
+  if (!isPositiveIntId(value)) return null
+  return Number(value)
 }
+
+export const isPositiveBigIntId = isPositiveIntId
+export const toBigIntId = toIntId
 
 export function isUuid(value) {
   return typeof value === 'string' && UUID_PATTERN.test(value.trim())
 }
 
 export function isSupportedEntityId(value) {
-  return isPositiveBigIntId(value) || isUuid(value)
+  return isPositiveIntId(value) || isUuid(value)
 }
 
 function createTimedFetch(fetchImpl = fetch) {
