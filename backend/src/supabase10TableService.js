@@ -282,7 +282,7 @@ function roundMoney(value) {
 }
 
 function roundQty(value) {
-  return Math.round(Number(value || 0) * 1000) / 1000
+  return Math.round(Number(value || 0) * 100) / 100
 }
 
 export async function ensurePosRecord(client, { storeId, userId, productId }) {
