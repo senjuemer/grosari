@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { LayoutDashboard, MoreHorizontal, Package, ReceiptText, ShoppingBasket, WalletCards, X } from 'lucide-react'
+import { Cloud, LayoutDashboard, MoreHorizontal, Package, ReceiptText, ShoppingBasket, WalletCards, X } from 'lucide-react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { getSyncDiagnostics, isHostedSyncEnabled, repairAndRecoverOutboxOperations, syncService } from '../../services/sync'
+import { clearSyncDiagnostics, getSyncDiagnostics, isHostedSyncEnabled, repairAndRecoverOutboxOperations, syncService } from '../../services/sync'
 import Header from './Header'
 import Sidebar, { MAIN_NAV_ITEMS } from './Sidebar'
 import { useAuth } from '../../context/AuthContext'
@@ -114,15 +114,27 @@ export default function AppShell() {
         { label: 'Utang', path: '/utang', icon: WalletCards },
       ]
   const visibleMobilePaths = new Set(visibleMobileItems.map((item) => item.path))
-  const visibleMobileMoreItems = authorizedItems.filter((item) => !visibleMobilePaths.has(item.path))
+  const baseMobileMoreItems = authorizedItems.filter((item) => !visibleMobilePaths.has(item.path))
+  const visibleMobileMoreItems = isAdmin
+    ? baseMobileMoreItems
+    : [
+        ...baseMobileMoreItems.filter((item) => item.path !== '/settings'),
+        { label: 'Sync Center', path: '/settings?section=sync-center', icon: Cloud },
+        ...baseMobileMoreItems.filter((item) => item.path === '/settings'),
+      ]
 
   useEffect(() => {
     const activeUser = userRef.current
     if (activeUser?.id && activeUser?.storeId) {
       void repairAndRecoverOutboxOperations(activeUser)
         .catch(() => 0)
-        .finally(() => {
-          void updatePending()
+        .then(async (recovered) => {
+          const count = await updatePending()
+          if (recovered > 0 && count === 0) {
+            clearSyncDiagnostics?.(activeUser)
+            setSyncError('')
+            setSyncState('synced')
+          }
         })
     } else {
       void updatePending()

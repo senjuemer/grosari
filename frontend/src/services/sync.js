@@ -1,5 +1,5 @@
 import { db, getScopedRecords, getStoreScopedRecords } from '../database/localDb'
-import { belongsToScope, getLocalScope } from '../database/localScope'
+import { belongsToScope, createSecureUuid, getLocalScope } from '../database/localScope'
 import { cachedDevice, deviceKey, isEntityId } from '../database/deviceIdentity'
 import { OUTBOX_STATUS } from '../database/outboxState'
 import { normalizeProductUnit } from '../utils/units'
@@ -81,6 +81,7 @@ const RECOVERABLE_OUTBOX_ERROR_CODES = new Set([
   'INVALID_ACKNOWLEDGEMENT',
   'INVALID_PAYLOAD',
   'OPERATION_PAYLOAD_CONFLICT',
+  'SALE_IDENTITY_CONFLICT',
 ])
 
 export function clearSyncDiagnostics(user) {
@@ -105,9 +106,11 @@ export async function repairAndRecoverOutboxOperations(user) {
   const scope = getLocalScope(user)
   let recoveredCount = 0
 
-  await db.transaction('rw', db.pendingSync, db.storeProducts, db.products, async () => {
+  await db.transaction('rw', db.pendingSync, db.storeProducts, db.products, db.storeTransactions, db.transactions, async () => {
     const storeProducts = await db.storeProducts.where('storeId').equals(scope.storeId).toArray()
     const legacyProducts = await db.products.where('storeId').equals(scope.storeId).toArray().catch(() => [])
+    const existingStoreSales = await db.storeTransactions.where('storeId').equals(scope.storeId).toArray().catch(() => [])
+    const syncedCloudSales = existingStoreSales.filter((row) => row.syncStatus === OUTBOX_STATUS.SYNCED || row.serverSaleId != null)
     const productById = new Map()
     const productByBarcode = new Map()
     const productBySku = new Map()
@@ -205,7 +208,50 @@ export async function repairAndRecoverOutboxOperations(user) {
       const isPermanentRecoverable = event.lastErrorClass === 'permanent' && (isUnitError || isRecoverableCode || !event.lastErrorCode)
       const isFailedReviewRecoverable = event.status === OUTBOX_STATUS.FAILED_REVIEW && isRecoverableCode
       const isRetryRecoverable = event.status === OUTBOX_STATUS.RETRY_PENDING && isRecoverableCode
-      const isConflictRecoverable = event.status === OUTBOX_STATUS.CONFLICT && event.lastErrorCode === 'UNIT_MAPPING_CONFLICT'
+      const isConflictRecoverable = event.status === OUTBOX_STATUS.CONFLICT
+        && ['UNIT_MAPPING_CONFLICT', 'SALE_IDENTITY_CONFLICT', 'STOCK_CONFLICT', 'OPERATION_PAYLOAD_CONFLICT'].includes(event.lastErrorCode)
+      const isIdentityConflict = event.lastErrorCode === 'SALE_IDENTITY_CONFLICT'
+
+      // If this outbox sale is already present in hydrated cloud sales (by receiptNumber or timestamp+total),
+      // mark it reconciled/SYNCED cleanly instead of trapping or creating a duplicate.
+      const eventReceipt = typeof event.payload?.receiptNumber === 'string' ? event.payload.receiptNumber.trim() : ''
+      const eventTotal = Number(event.payload?.totalCentavos)
+      const eventTs = Date.parse(event.payload?.createdAt || event.createdAt || '')
+      const matchedCloudSale = syncedCloudSales.find((row) => {
+        if (String(row.id) === String(event.saleId) && row.syncStatus === OUTBOX_STATUS.SYNCED && row.serverSaleId != null) return true
+        if (eventReceipt && (row.receiptNumber === eventReceipt || row.serverReceiptNumber === eventReceipt)) return true
+        if (isIdentityConflict && Number.isFinite(eventTotal) && row.totalCentavos === eventTotal && Number.isFinite(eventTs)) {
+          const rowTs = Date.parse(row.createdAt || '')
+          if (Number.isFinite(rowTs) && Math.abs(rowTs - eventTs) <= 120_000) return true
+        }
+        return false
+      })
+      if (matchedCloudSale && (isIdentityConflict || event.status === OUTBOX_STATUS.CONFLICT || event.status === OUTBOX_STATUS.FAILED_REVIEW)) {
+        const resolvedServerId = String(matchedCloudSale.serverSaleId || matchedCloudSale.id)
+        const resolvedReceipt = matchedCloudSale.serverReceiptNumber || matchedCloudSale.receiptNumber || eventReceipt
+        await db.pendingSync.put({
+          ...event,
+          status: OUTBOX_STATUS.SYNCED,
+          manualReviewRequired: false,
+          lastErrorCode: null,
+          lastErrorClass: null,
+          nextRetryAt: null,
+          leaseToken: null,
+          leaseExpiresAt: null,
+          acknowledgement: {
+            status: 'applied',
+            eventId: event.eventId,
+            serverSaleId: resolvedServerId,
+            ...(resolvedReceipt ? { serverReceiptNumber: resolvedReceipt } : {}),
+            acknowledgedAt: matchedCloudSale.createdAt || new Date().toISOString(),
+          },
+        })
+        if (event.saleId && String(matchedCloudSale.id) !== String(event.saleId)) {
+          await db.storeTransactions.delete([scope.storeId, event.saleId]).catch(() => {})
+        }
+        recoveredCount += 1
+        continue
+      }
       const hasMissingItemUnit = Array.isArray(event.payload?.items) && event.payload.items.some((line) => !line?.unit || !line?.unitId)
       const hasUnmappedTempId = Array.isArray(event.payload?.items) && event.payload.items.some((line) => {
         const direct = productById.get(String(line?.productId ?? ''))
@@ -262,9 +308,11 @@ export async function repairAndRecoverOutboxOperations(user) {
         : (event.createdAt && Number.isFinite(Date.parse(event.createdAt)) ? new Date(event.createdAt).toISOString() : new Date().toISOString())
       const normalizedPaymentMethod = String(event.payload?.paymentMethod || 'cash').toLowerCase() === 'gcash' ? 'gcash' : 'cash'
       const fallbackReceiptNumber = `R-${createdAtIso.slice(0, 10).replaceAll('-', '')}-${String(event.operationId || event.id || 'LEGACY').replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`
-      const resolvedReceiptNumber = typeof event.payload?.receiptNumber === 'string' && event.payload.receiptNumber.trim()
-        ? event.payload.receiptNumber.trim()
-        : fallbackReceiptNumber
+      const resolvedReceiptNumber = isIdentityConflict
+        ? `R-${createdAtIso.slice(0, 10).replaceAll('-', '')}-${createSecureUuid().slice(-6).toUpperCase()}`
+        : (typeof event.payload?.receiptNumber === 'string' && event.payload.receiptNumber.trim()
+            ? event.payload.receiptNumber.trim()
+            : fallbackReceiptNumber)
       const shouldResetStatus = isUnitError || isPermanentRecoverable || isFailedReviewRecoverable || isRetryRecoverable || isConflictRecoverable || hasUnmappedTempId || hasMissingReceiptOrMethod
       const updatedEvent = {
         ...event,

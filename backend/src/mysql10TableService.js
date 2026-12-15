@@ -446,8 +446,9 @@ export async function executeMysqlPosCheckout(poolOrConn, {
   const nowDate = now instanceof Date ? now : new Date(now)
   const nowSql = toMysqlDateTime(nowDate)
   const nowIso = nowDate.toISOString()
+  const explicitReceipt = receiptNumber != null && String(receiptNumber).trim() ? String(receiptNumber).trim().slice(0, 40) : null
   const finalReceiptNumber = String(
-    receiptNumber || `R-${nowIso.slice(0, 10).replaceAll('-', '')}-${randomUUID().slice(-6).toUpperCase()}`,
+    explicitReceipt || `R-${nowIso.slice(0, 10).replaceAll('-', '')}-${randomUUID().slice(-6).toUpperCase()}`,
   ).slice(0, 40)
 
   const productIds = [...new Set(items.map((item) => dbId(item.productId ?? item.product_id ?? item.expected_variant_id ?? item.unit_id)).filter((v) => v != null))]
@@ -456,6 +457,26 @@ export async function executeMysqlPosCheckout(poolOrConn, {
   }
 
   return runInMysqlTransaction(poolOrConn, async (conn) => {
+    if (explicitReceipt) {
+      const [existingSales] = await conn.query(
+        'SELECT s.sale_id, s.receipt_number, s.total_amount, s.change_amount FROM `sales` s INNER JOIN `pos` p ON p.pos_id = s.pos_id WHERE p.store_id = ? AND s.receipt_number = ? AND s.status = \'completed\' LIMIT 1',
+        [sid, explicitReceipt],
+      )
+      if (Array.isArray(existingSales) && existingSales[0]?.sale_id != null) {
+        const existingSale = existingSales[0]
+        const existingTotal = roundMoney(existingSale.total_amount ?? 0)
+        return {
+          status: 'applied',
+          sale_id: existingSale.sale_id,
+          receipt_number: existingSale.receipt_number || explicitReceipt,
+          total: existingTotal.toFixed(2),
+          totalCentavos: Math.round(existingTotal * 100),
+          changeCentavos: Math.round(roundMoney(existingSale.change_amount ?? 0) * 100),
+          lines: [],
+          deduplicated: true,
+        }
+      }
+    }
     const placeholders = productIds.map(() => '?').join(', ')
     const [products] = await conn.query(
       `SELECT product_id, store_id, name, unit_code, unit_label, conversion_factor, purchase_cost, selling_price FROM \`products\` WHERE \`store_id\` = ? AND \`product_id\` IN (${placeholders})`,

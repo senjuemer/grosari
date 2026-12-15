@@ -299,6 +299,15 @@ function createInMemoryMysqlPool({
       return [{ affectedRows: row ? 1 : 0 }]
     }
 
+    if (/^SELECT s\.sale_id, s\.receipt_number, s\.total_amount, s\.change_amount FROM `sales` s INNER JOIN `pos` p/.test(normalized)) {
+      const [storeId, receiptNumber] = params
+      const rows = db.sales.filter((s) => {
+        const pos = db.pos.find((p) => Number(p.pos_id) === Number(s.pos_id))
+        return pos && Number(pos.store_id) === Number(storeId) && s.receipt_number === receiptNumber && s.status === 'completed'
+      })
+      return [rows.slice(0, 1)]
+    }
+
     if (/^SELECT \* FROM `([a-z_]+)`/i.test(normalized)) {
       const table = /^SELECT \* FROM `([a-z_]+)`/i.exec(normalized)[1]
       let rows = [...(db[table] || [])]

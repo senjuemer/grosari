@@ -40,7 +40,6 @@ vi.mock('../services/storeProfile', () => ({
 }))
 vi.mock('../components/settings/MyProfileSettings', () => ({ default: () => <div>Owner profile section</div> }))
 vi.mock('../components/settings/StaffManagement', () => ({ default: () => <div>Local staff section</div> }))
-vi.mock('../components/settings/GcashQrSettings', () => ({ default: () => <div>GCash payment configuration</div> }))
 vi.mock('./SyncCenter', () => ({ default: () => <div>Local sync status section</div> }))
 
 function renderSettings(initialPath = '/settings') {
@@ -97,7 +96,6 @@ describe('Settings sections', () => {
     }))
     expect((await screen.findByRole('status')).textContent).toMatch(/not shared with other devices/i)
     expect(screen.getByLabelText('Terminal Receipt Layout')).toBeTruthy()
-    expect(screen.getByText('GCash payment configuration')).toBeTruthy()
   })
 
   it('uses separate owner name fields and preserves the store name as a separate value', async () => {
@@ -143,16 +141,17 @@ describe('Settings sections', () => {
     expect(screen.queryByRole('tab', { name: 'Integration Guide' })).toBeNull()
   })
 
-  it('restricts cashier Settings view exclusively to My Profile', () => {
+  it('exposes My Profile and Sync Center to cashiers while hiding owner-only Store and Staff tabs', () => {
     user.storeRole = 'cashier'
     user.role = 'cashier'
     try {
       renderSettings('/settings?section=store')
-      expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['My Profile'])
+      expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['My Profile', 'Sync Center'])
       expect(screen.getByText('Owner profile section')).toBeTruthy()
       expect(screen.queryByRole('tab', { name: 'Store' })).toBeNull()
       expect(screen.queryByRole('tab', { name: 'Staff' })).toBeNull()
-      expect(screen.queryByRole('tab', { name: 'Sync Center' })).toBeNull()
+      fireEvent.click(screen.getByRole('tab', { name: 'Sync Center' }))
+      expect(screen.getByText('Local sync status section')).toBeTruthy()
     } finally {
       user.storeRole = 'owner'
       user.role = 'admin'

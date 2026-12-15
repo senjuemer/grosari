@@ -376,7 +376,7 @@ export default function POS() {
 
           {cart.items.length > 0 && (
             <>
-              <div className="mt-3 grid grid-cols-3 gap-1.5">
+              <div className="mt-3 grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setCheckoutMethod('cash')}
@@ -387,17 +387,6 @@ export default function POS() {
                   }`}
                 >
                   Cash
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openCheckoutWith('gcash')}
-                  className={`rounded-xl border py-2 text-xs font-extrabold transition ${
-                    checkoutMethod === 'gcash'
-                      ? 'border-sari-700 bg-sari-50 text-sari-800'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  GCash QR
                 </button>
                 <button
                   type="button"

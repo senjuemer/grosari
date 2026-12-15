@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { CircleUserRound, Cloud, LoaderCircle, Save, Store, UsersRound } from 'lucide-react'
 import PageHeader from '../components/common/PageHeader'
-import GcashQrSettings from '../components/settings/GcashQrSettings'
 import MyProfileSettings from '../components/settings/MyProfileSettings'
 import StaffManagement from '../components/settings/StaffManagement'
 import SyncCenter from './SyncCenter'
@@ -146,8 +145,6 @@ function StoreSettings({ user, updateOfflineUserProfile }) {
           <button type="button" disabled={saving || !dirty} onClick={cancelChanges} className="min-h-11 rounded-xl border border-slate-200 px-5 text-sm font-bold text-slate-700 disabled:opacity-50">Cancel</button>
         </div>
       </form>
-
-      <GcashQrSettings />
     </div>
   )
 }
@@ -158,7 +155,10 @@ export default function SettingsPage() {
   const isOwner = user?.storeRole === 'owner' || user?.role === 'admin'
   const visibleSections = isOwner
     ? sections
-    : [{ id: 'profile', label: 'My Profile', icon: CircleUserRound }]
+    : [
+        { id: 'profile', label: 'My Profile', icon: CircleUserRound },
+        { id: 'sync-center', label: 'Sync Center', icon: Cloud },
+      ]
   const requestedSection = searchParams.get('section')
   const activeSection = visibleSections.some((section) => section.id === requestedSection) ? requestedSection : 'profile'
 
@@ -172,7 +172,7 @@ export default function SettingsPage() {
         title="Settings"
         description={isOwner
           ? 'Manage your personal account, store, staff, and local system information.'
-          : 'Manage your personal profile, photo, and password security.'}
+          : 'Manage your personal profile, photo, password security, and store synchronization.'}
       />
       <div className="mt-5 grid gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
         <nav aria-label="Settings sections" aria-orientation="vertical" className="flex flex-col gap-2" role="tablist">
@@ -187,7 +187,7 @@ export default function SettingsPage() {
           {activeSection === 'profile' && <MyProfileSettings />}
           {isOwner && activeSection === 'store' && <StoreSettings user={user} updateOfflineUserProfile={updateOfflineUserProfile} />}
           {isOwner && activeSection === 'staff' && <StaffManagement />}
-          {isOwner && activeSection === 'sync-center' && <SyncCenter embedded />}
+          {activeSection === 'sync-center' && <SyncCenter embedded />}
         </div>
       </div>
     </main>

@@ -245,6 +245,7 @@ describe('POSContext + ProductCard + CartSheet stock enforcement', () => {
     await putStoreCatalogRecord({
       id: 'p-kopiko',
       name: 'KOPIKO Blanca',
+      description: 'Creamy 3-in-1 coffee twin pack',
       sku: 'KPK-1',
       barcode: '4800001',
       category: 'Beverages',
@@ -263,6 +264,7 @@ describe('POSContext + ProductCard + CartSheet stock enforcement', () => {
     )
 
     const addBtn = await screen.findByRole('button', { name: 'Add KOPIKO Blanca to cart' }, { timeout: 4000 })
+    expect(screen.getByText('Creamy 3-in-1 coffee twin pack')).toBeTruthy()
     const mobileBar = screen.getByTestId('mobile-cart-bar')
     expect(within(mobileBar).getByTestId('mobile-cart-total').textContent).toBe('₱0.00')
 

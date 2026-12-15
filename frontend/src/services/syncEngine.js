@@ -53,14 +53,32 @@ async function finish(event, next, scope) {
     const result = { ...next, ...(current.hostedRequest ? { hostedRequest: current.hostedRequest } : {}), leaseToken: null, leaseExpiresAt: null }
     if (result.status === OUTBOX_STATUS.SYNCED) {
       const acknowledgement = result.acknowledgement
-      const prior = (await db.storeTransactions.where('storeId').equals(scope.storeId).toArray()).find(sale => sale.serverSaleId === acknowledgement.serverSaleId || sale.id === acknowledgement.serverSaleId)
-      if (prior && prior.id !== event.saleId) throw syncError('SALE_IDENTITY_CONFLICT')
-      for (const table of [db.transactions, db.storeTransactions]) {
-        const key = table === db.transactions ? event.saleId : [scope.storeId, event.saleId]
-        const sale = await table.get(key)
-        if (sale) {
-          if (sale.storeId !== scope.storeId || (sale.actorId || sale.userId) !== scope.userId || (sale.serverSaleId && sale.serverSaleId !== acknowledgement.serverSaleId)) throw syncError('SALE_IDENTITY_CONFLICT')
-          await table.put({ ...sale, syncStatus: OUTBOX_STATUS.SYNCED, serverSaleId: acknowledgement.serverSaleId, ...(acknowledgement.serverReceiptNumber ? { serverReceiptNumber: acknowledgement.serverReceiptNumber } : {}) })
+      const prior = (await db.storeTransactions.where('storeId').equals(scope.storeId).toArray())
+        .find(sale => String(sale.serverSaleId ?? '') === String(acknowledgement.serverSaleId) || String(sale.id ?? '') === String(acknowledgement.serverSaleId))
+      const matchesSameSale = Boolean(
+        prior && (
+          prior.id === event.saleId
+          || (acknowledgement.serverReceiptNumber && (prior.receiptNumber === acknowledgement.serverReceiptNumber || prior.serverReceiptNumber === acknowledgement.serverReceiptNumber))
+          || (event.payload?.receiptNumber && (prior.receiptNumber === event.payload.receiptNumber || prior.serverReceiptNumber === event.payload.receiptNumber))
+          || (prior.syncStatus === OUTBOX_STATUS.SYNCED && prior.totalCentavos === event.payload?.totalCentavos)
+        ),
+      )
+      if (prior && !matchesSameSale) throw syncError('SALE_IDENTITY_CONFLICT')
+      if (prior && prior.id !== event.saleId) {
+        // Cloud sale was already hydrated under serverSaleId; remove stale local-UUID duplicate cleanly
+        await db.storeTransactions.delete([scope.storeId, event.saleId]).catch(() => {})
+        const localLegacy = await db.transactions.get(event.saleId)
+        if (localLegacy && localLegacy.storeId === scope.storeId) {
+          await db.transactions.put({ ...localLegacy, syncStatus: OUTBOX_STATUS.SYNCED, serverSaleId: acknowledgement.serverSaleId, ...(acknowledgement.serverReceiptNumber ? { serverReceiptNumber: acknowledgement.serverReceiptNumber } : {}) })
+        }
+      } else {
+        for (const table of [db.transactions, db.storeTransactions]) {
+          const key = table === db.transactions ? event.saleId : [scope.storeId, event.saleId]
+          const sale = await table.get(key)
+          if (sale) {
+            if (sale.storeId !== scope.storeId || (sale.actorId || sale.userId) !== scope.userId || (sale.serverSaleId && String(sale.serverSaleId) !== String(acknowledgement.serverSaleId))) throw syncError('SALE_IDENTITY_CONFLICT')
+            await table.put({ ...sale, syncStatus: OUTBOX_STATUS.SYNCED, serverSaleId: acknowledgement.serverSaleId, ...(acknowledgement.serverReceiptNumber ? { serverReceiptNumber: acknowledgement.serverReceiptNumber } : {}) })
+          }
         }
       }
     }

@@ -532,3 +532,68 @@ it('accepts numeric BIGINT sale_id and recovers queued legacy sales stuck on INV
   expect(outcome.errorCode).toBeUndefined()
   expect((await db.pendingSync.get(opUuid)).status).toBe(OUTBOX_STATUS.SYNCED)
 })
+
+it('reconciles SALE_IDENTITY_CONFLICT cleanly when the sale is already hydrated from cloud without duplicating', async () => {
+  localStorage.clear()
+  const ownerUser = { id: '11111111-1111-4111-8111-111111111120', storeId: '22222222-1111-4111-8111-111111111120', storeRole: 'owner' }
+  const opUuid = '47fd4c64-1111-4111-8111-111111111120'
+  const localSaleUuid = '2f99bb2e-1111-4111-8111-111111111120'
+
+  await db.storeTransactions.put({
+    id: '9555',
+    serverSaleId: '9555',
+    storeId: ownerUser.storeId,
+    actorId: ownerUser.id,
+    receiptNumber: 'R-20261214-CONFLICT',
+    totalCentavos: 7500,
+    createdAt: '2026-12-14T11:51:50.000Z',
+    syncStatus: OUTBOX_STATUS.SYNCED,
+    items: [],
+  })
+  await db.storeTransactions.put({
+    id: localSaleUuid,
+    storeId: ownerUser.storeId,
+    actorId: ownerUser.id,
+    receiptNumber: 'R-20261214-CONFLICT',
+    totalCentavos: 7500,
+    createdAt: '2026-12-14T11:51:50.000Z',
+    syncStatus: OUTBOX_STATUS.CONFLICT,
+    items: [],
+  })
+  await db.pendingSync.put({
+    id: opUuid,
+    eventId: opUuid,
+    operationId: opUuid,
+    clientSaleId: localSaleUuid,
+    saleId: localSaleUuid,
+    storeId: ownerUser.storeId,
+    userId: ownerUser.id,
+    scopeKey: `${ownerUser.storeId}:${ownerUser.id}`,
+    createdAt: '2026-12-14T11:51:50.000Z',
+    status: OUTBOX_STATUS.CONFLICT,
+    attempts: 2,
+    manualReviewRequired: true,
+    lastErrorCode: 'SALE_IDENTITY_CONFLICT',
+    lastErrorClass: 'conflict',
+    payload: {
+      id: localSaleUuid,
+      storeId: ownerUser.storeId,
+      userId: ownerUser.id,
+      createdAt: '2026-12-14T11:51:50.000Z',
+      receiptNumber: 'R-20261214-CONFLICT',
+      paymentMethod: 'cash',
+      subtotalCentavos: 7500,
+      discountCentavos: 0,
+      totalCentavos: 7500,
+      amountReceivedCentavos: 10000,
+      changeCentavos: 2500,
+      items: [],
+    },
+  })
+
+  const recovered = await repairAndRecoverOutboxOperations(ownerUser)
+  expect(recovered).toBe(1)
+  expect((await db.pendingSync.get(opUuid)).status).toBe(OUTBOX_STATUS.SYNCED)
+  expect(await db.storeTransactions.get([ownerUser.storeId, localSaleUuid])).toBeUndefined()
+  expect(await db.storeTransactions.get([ownerUser.storeId, '9555'])).toBeTruthy()
+})

@@ -101,8 +101,13 @@ function ProductCard({ product, onAdd, inCartBaseMilli = 0 }) {
         <h3 className="line-clamp-2 min-h-[2.5rem] text-sm font-bold leading-5 text-slate-900">
           {product.name}
         </h3>
+        {typeof product.description === 'string' && product.description.trim() && (
+          <p className="mt-0.5 line-clamp-2 text-xs leading-4 text-slate-500">
+            {product.description.trim()}
+          </p>
+        )}
 
-        <div className="mt-2 flex items-center justify-between gap-2">
+        <div className="mt-auto flex items-center justify-between gap-2 pt-2">
           <div className="min-w-0">
             <p className="text-base font-black tabular-nums text-slate-950">{formatPeso(unit.priceCentavos)}</p>
             <p className="truncate text-[10px] font-medium text-slate-500">per {unit.label}</p>
