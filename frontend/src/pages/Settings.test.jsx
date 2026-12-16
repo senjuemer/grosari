@@ -157,4 +157,40 @@ describe('Settings sections', () => {
       user.role = 'admin'
     }
   })
+
+  it('shows and switches Store and Staff navigation on desktop viewports even with mixed-case owner role', () => {
+    const origWidth = window.innerWidth
+    const origHeight = window.innerHeight
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    window.dispatchEvent(new Event('resize'))
+    user.role = 'Owner'
+    user.storeRole = undefined
+    try {
+      renderSettings('/settings')
+      const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
+      expect(tablist.className).toContain('md:sticky')
+      expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+        'Profile',
+        'Store',
+        'Staff',
+        'Sync Center',
+      ])
+
+      const storeTab = screen.getByRole('tab', { name: 'Store' })
+      fireEvent.click(storeTab)
+      expect(storeTab.getAttribute('aria-selected')).toBe('true')
+      expect(screen.getByLabelText('Store name')).toBeTruthy()
+
+      const staffTab = screen.getByRole('tab', { name: 'Staff' })
+      fireEvent.click(staffTab)
+      expect(staffTab.getAttribute('aria-selected')).toBe('true')
+      expect(screen.getByText('Local staff section')).toBeTruthy()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origWidth })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origHeight })
+      user.storeRole = 'owner'
+      user.role = 'admin'
+    }
+  })
 })

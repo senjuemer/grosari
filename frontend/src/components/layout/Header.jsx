@@ -13,6 +13,7 @@ import {
   ShoppingBag,
   Trash2,
   UserRound,
+  UsersRound,
   X,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
@@ -21,6 +22,7 @@ import { useStoreProfile } from '../../services/storeProfile'
 import { useUserProfile } from '../../services/avatarStorage'
 import { formatFullName } from '../../utils/name'
 import { formatManilaDateTime } from '../../utils/businessDateTime'
+import { isOwnerUser } from '../../utils/userRole'
 import {
   clearAllNotifications,
   dismissNotification,
@@ -161,7 +163,7 @@ export default function Header({
   const initials = userProfile?.initials || (formatFullName(user) || user?.username || 'U').slice(0, 2).toUpperCase()
   const profileDisplayName = userProfile?.displayName || formatFullName(user) || (user?.username ? `@${user.username}` : '') || user?.mobileNumber || 'User'
   const storeName = storeProfile?.storeName || user?.storeName || 'Grosari Store'
-  const isOwnerRole = user?.storeRole === 'owner' || user?.role === 'admin'
+  const isOwnerRole = isOwnerUser(user)
   const roleLabel = isOwnerRole ? 'Owner (Admin)' : 'Cashier'
 
   return <header className="sticky top-0 z-30 border-b border-emerald-900/20 bg-gradient-to-r from-emerald-800 via-sari-700 to-emerald-700 text-white shadow-sm">
@@ -296,6 +298,6 @@ export default function Header({
           <p className="py-8 text-center text-xs text-slate-400">All caught up — no active store alerts.</p>
         )}
       </div>
-    </> : <div className="space-y-1">{logoutError && <p role="alert" className="px-3 py-2 text-xs text-rose-700">{logoutError}</p>}<button onClick={() => { navigate('/profile'); setPanel(null) }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-slate-50"><UserRound size={18}/>My Profile Settings</button>{user?.role === 'admin' && <button onClick={() => { navigate('/settings'); setPanel(null) }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-slate-50"><Settings size={18}/>Store settings</button>}<button onClick={handleLogout} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50"><LogOut size={18}/>Sign out</button></div>}</div></>}
+    </> : <div className="space-y-1">{logoutError && <p role="alert" className="px-3 py-2 text-xs text-rose-700">{logoutError}</p>}<button onClick={() => { navigate('/profile'); setPanel(null) }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-slate-50"><UserRound size={18}/>My Profile Settings</button>{isOwnerRole && (<><button onClick={() => { navigate('/settings?section=store'); setPanel(null) }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-slate-50"><Settings size={18}/>Store settings</button><button onClick={() => { navigate('/settings?section=staff'); setPanel(null) }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-slate-50"><UsersRound size={18}/>Staff management</button></>)}<button onClick={handleLogout} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50"><LogOut size={18}/>Sign out</button></div>}</div></>}
   </header>
 }

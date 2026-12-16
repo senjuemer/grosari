@@ -11,6 +11,7 @@ import { extractProfileFields, saveStoreProfile, useStoreProfile } from '../serv
 import { getPrinterPaperWidthSetting, savePrinterPaperWidthSetting } from '../utils/storeSettings'
 import { buildFullName, formatFullName } from '../utils/name'
 import { getPhMobileMaxLength, sanitizePhMobileInput, validatePhMobileInput } from '../utils/phMobile'
+import { isOwnerUser } from '../utils/userRole'
 
 const sections = [
   { id: 'profile', label: 'Profile', icon: CircleUserRound },
@@ -183,7 +184,7 @@ function StoreSettings({ user, updateOfflineUserProfile }) {
 export default function SettingsPage() {
   const { user, updateOfflineUserProfile } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
-  const isOwner = user?.storeRole === 'owner' || user?.role === 'admin'
+  const isOwner = isOwnerUser(user)
   const visibleSections = isOwner
     ? sections
     : [
@@ -205,8 +206,8 @@ export default function SettingsPage() {
           ? 'Manage your personal account, store, staff, and local system information.'
           : 'Manage your personal profile, photo, password security, and store synchronization.'}
       />
-      <div className="mt-5 grid gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <nav aria-label="Settings sections" aria-orientation="vertical" className="flex flex-col gap-2" role="tablist">
+      <div className="mt-5 grid gap-5 md:grid-cols-[220px_minmax(0,1fr)] lg:grid-cols-[240px_minmax(0,1fr)]">
+        <nav aria-label="Settings sections" aria-orientation="vertical" className="flex flex-col gap-2 md:sticky md:top-20 md:self-start" role="tablist">
           {visibleSections.map((section) => {
             const Icon = section.icon
             const selected = activeSection === section.id

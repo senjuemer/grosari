@@ -14,6 +14,7 @@ import { bootstrapStoreFromCloud } from '../services/storeBootstrap'
 import { toBigIntId } from '../database/deviceIdentity'
 import { fromDbPhMobile } from '../utils/phMobile'
 import { formatFullName, normalizeNamePart } from '../utils/name'
+import { isOwnerRoleValue, normalizeUserRoleFields } from '../utils/userRole'
 import {
   changePasswordWithCurrent as changePasswordWithCurrentService,
   clearApiSessionToken,
@@ -37,8 +38,9 @@ function readOfflineSession() {
     if (!raw) return null
     const parsed = JSON.parse(raw)
     if (parsed?.id && parsed?.storeId) {
-      sessionStorage.setItem(OFFLINE_SESSION_KEY, raw)
-      return parsed
+      const normalized = normalizeUserRoleFields(parsed)
+      sessionStorage.setItem(OFFLINE_SESSION_KEY, JSON.stringify(normalized))
+      return normalized
     }
     return null
   } catch {
@@ -98,7 +100,7 @@ async function getGrosariUser(authUser, selectedStoreId) {
 
   const memberships = activeUsers.map((row) => ({
     storeId: String(row.store_id),
-    storeRole: row.role,
+    storeRole: String(row.role || '').trim().toLowerCase(),
     storeName: storeNameById.get(String(row.store_id)) || String(row.store_id),
   }))
   if (memberships.some((row) => !row.storeId || !['owner', 'cashier'].includes(row.storeRole))) {
@@ -281,6 +283,10 @@ export function AuthProvider({ children }) {
           const nextAvatarPath = serverUser.profile_picture ?? payload.avatarPath ?? null
           const nextAvatarUrl = payload.avatarUrl ?? serverUser.avatarUrl ?? null
           const nextSecurityQuestion = serverUser.security_question ?? null
+          const rawServerRole = String(serverUser.role || '').trim().toLowerCase()
+          const hasValidServerRole = rawServerRole === 'owner' || rawServerRole === 'admin' || rawServerRole === 'cashier'
+          const nextStoreRole = hasValidServerRole ? (isOwnerRoleValue(rawServerRole) ? 'owner' : 'cashier') : null
+          const nextRole = nextStoreRole ? (nextStoreRole === 'owner' ? 'admin' : 'cashier') : null
           setUser((current) => {
             if (!current || String(current.id) !== String(serverUser.user_id ?? current.id)) return current
             const currentAvatarPath = current.avatarPath ?? null
@@ -291,6 +297,7 @@ export function AuthProvider({ children }) {
                 || (Boolean(current.avatarUrl) && Boolean(nextAvatarUrl) && stripMediaQuery(current.avatarUrl) === stripMediaQuery(nextAvatarUrl))
               )
             )
+            const sameRole = !nextStoreRole || (current.storeRole === nextStoreRole && current.role === nextRole)
             if (
               current.firstName === firstName
               && current.lastName === lastName
@@ -298,6 +305,7 @@ export function AuthProvider({ children }) {
               && current.username === nextUsername
               && sameBaseAvatar
               && (current.securityQuestion ?? null) === nextSecurityQuestion
+              && sameRole
             ) {
               return current
             }
@@ -311,6 +319,7 @@ export function AuthProvider({ children }) {
               profile_picture: nextAvatarPath,
               avatarUrl: nextAvatarUrl,
               ...(nextSecurityQuestion !== null ? { securityQuestion: nextSecurityQuestion } : {}),
+              ...(nextStoreRole ? { storeRole: nextStoreRole, role: nextRole } : {}),
             }
             writeOfflineSession(updated)
             return updated

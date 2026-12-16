@@ -29,6 +29,7 @@ import {
   sanitizeUsernameInput,
 } from '../../utils/authCredentials'
 import { formatFullName, normalizeNamePart } from '../../utils/name'
+import { isOwnerUser } from '../../utils/userRole'
 
 const fieldClass = 'mt-2 min-h-12 w-full rounded-xl border border-slate-200 px-4 text-base font-normal outline-none focus:border-sari-600 focus:ring-4 focus:ring-sari-100 sm:text-sm'
 
@@ -277,7 +278,7 @@ export default function MyProfileSettings() {
     }
   }
 
-  const isOwner = user?.storeRole === 'owner' || user?.role === 'admin'
+  const isOwner = isOwnerUser(user)
   const roleLabel = isOwner ? 'Owner' : 'Cashier'
   const displayName = profile.displayName || formatFullName(user) || roleLabel
   const handle = formatUsernameHandle(profile.username || user?.username || username)

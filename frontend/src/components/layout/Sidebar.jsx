@@ -1,5 +1,6 @@
 import { BarChart3, CircleDollarSign, CreditCard, LayoutDashboard, Package, ReceiptText, Settings, ShoppingBasket, Smartphone, WalletCards } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
+import { isOwnerRoleValue } from '../../utils/userRole'
 
 export const MAIN_NAV_ITEMS = [
   { label: 'POS', icon: ShoppingBasket, path: '/pos' },
@@ -14,8 +15,9 @@ export const MAIN_NAV_ITEMS = [
   { label: 'Settings', icon: Settings, path: '/settings' },
 ]
 
-export default function Sidebar({ role }) {
-  const visibleItems = role === 'admin' ? MAIN_NAV_ITEMS : MAIN_NAV_ITEMS.filter((item) => !item.adminOnly)
+export default function Sidebar({ role, storeRole }) {
+  const isOwner = isOwnerRoleValue(role) || isOwnerRoleValue(storeRole)
+  const visibleItems = isOwner ? MAIN_NAV_ITEMS : MAIN_NAV_ITEMS.filter((item) => !item.adminOnly)
   return (
     <aside className="hidden border-r border-slate-200 bg-white lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:flex lg:w-[248px] lg:flex-col">
       <div className="flex h-16 items-center gap-2.5 border-b border-slate-100 px-4">

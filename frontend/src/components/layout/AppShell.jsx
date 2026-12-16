@@ -6,6 +6,7 @@ import Header from './Header'
 import Sidebar, { MAIN_NAV_ITEMS } from './Sidebar'
 import { useAuth } from '../../context/AuthContext'
 import PreviewEnvironmentBanner from '../common/PreviewEnvironmentBanner'
+import { isOwnerUser } from '../../utils/userRole'
 
 const titles = {
   '/dashboard': 'Dashboard', '/pos': 'POS', '/inventory': 'Inventory', '/sales': 'Sales & Transactions',
@@ -98,7 +99,7 @@ export default function AppShell() {
     }
   }, [updatePending, dispatchRemoteSyncDebounced])
 
-  const isAdmin = user?.role === 'admin'
+  const isAdmin = isOwnerUser(user)
   const authorizedItems = isAdmin ? MAIN_NAV_ITEMS : MAIN_NAV_ITEMS.filter((item) => !item.adminOnly)
   const visibleMobileItems = isAdmin
     ? [
@@ -174,7 +175,7 @@ export default function AppShell() {
   }, [userId, storeId, updatePending])
 
   return <div className="flex min-h-svh lg:min-h-dvh bg-slate-50">
-    <Sidebar role={user?.role} />
+    <Sidebar role={isAdmin ? 'admin' : user?.role} storeRole={user?.storeRole} />
     <div className="min-w-0 flex-1 pb-24 lg:pb-8 lg:pl-[248px]">
       <PreviewEnvironmentBanner />
       <Header

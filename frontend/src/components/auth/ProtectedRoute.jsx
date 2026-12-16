@@ -1,5 +1,6 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
+import { isOwnerUser } from '../../utils/userRole'
 
 export function ProtectedRoute() {
   const { user, loading, sessionError, refreshSession } = useAuth()
@@ -17,7 +18,7 @@ export function ProtectedRoute() {
     return <Navigate to="/onboarding" replace />
   }
   if (!user.needsOnboarding && location.pathname === '/onboarding') {
-    return <Navigate to={user.storeRole === 'owner' ? '/dashboard' : '/pos'} replace />
+    return <Navigate to={isOwnerUser(user) ? '/dashboard' : '/pos'} replace />
   }
   return <Outlet/>
 }
@@ -27,7 +28,7 @@ export function AdminRoute() {
   const { user } = useAuth()
   const location = useLocation()
 
-  return user?.role === 'admin'
+  return isOwnerUser(user)
     ? <Outlet />
     : <Navigate
         to="/pos"

@@ -8,6 +8,7 @@ import {
   normalizeUsername,
 } from '../utils/authCredentials'
 import { buildFullName, formatFullName, normalizeNamePart } from '../utils/name'
+import { isOwnerRoleValue, isOwnerUser } from '../utils/userRole'
 import { buildApiUrl } from './apiBaseUrl'
 
 export const LOCKOUT_MAX_ATTEMPTS = 5
@@ -115,7 +116,8 @@ function mapBackendUserProfile(userRow, storeRow = null, extra = {}) {
   if (!userRow) return null
   const firstName = normalizeNamePart(userRow.first_name)
   const lastName = normalizeNamePart(userRow.last_name)
-  const storeRole = userRow.role === 'owner' ? 'owner' : 'cashier'
+  const isOwner = isOwnerRoleValue(userRow.role ?? userRow.storeRole)
+  const storeRole = isOwner ? 'owner' : 'cashier'
   const rawStoreId = userRow.store_id ?? storeRow?.store_id ?? null
   const storeId = rawStoreId != null && String(rawStoreId).trim() ? String(rawStoreId).trim() : null
   const storeName = storeRow?.store_name || 'Grosari Store'
@@ -473,8 +475,8 @@ export async function saveOfflineUserCredential({
     userId: userProfile.id,
     storeId: userProfile.storeId,
     storeName: userProfile.storeName || 'Grosari Store',
-    storeRole: userProfile.storeRole || (userProfile.role === 'admin' ? 'owner' : 'cashier'),
-    role: userProfile.role || (userProfile.storeRole === 'owner' ? 'admin' : 'cashier'),
+    storeRole: isOwnerUser(userProfile) ? 'owner' : 'cashier',
+    role: isOwnerUser(userProfile) ? 'admin' : 'cashier',
     firstName: normalizeNamePart(userProfile.firstName),
     lastName: normalizeNamePart(userProfile.lastName),
     displayName: formatFullName(userProfile),
@@ -747,6 +749,7 @@ export async function verifyOfflinePasswordLogin({
   })
 
   const displayName = formatFullName(record)
+  const recordIsOwner = isOwnerUser(record)
   return {
     id: record.userId,
     username: normalized,
@@ -755,14 +758,14 @@ export async function verifyOfflinePasswordLogin({
     displayName,
     avatarPath: record.avatarPath || null,
     securityQuestion: record.securityQuestion || null,
-    role: record.role || (record.storeRole === 'owner' ? 'admin' : 'cashier'),
-    storeRole: record.storeRole || 'cashier',
+    role: recordIsOwner ? 'admin' : 'cashier',
+    storeRole: recordIsOwner ? 'owner' : 'cashier',
     storeId: record.storeId,
     storeName: record.storeName || 'Store',
     memberships: [
       {
         storeId: record.storeId,
-        storeRole: record.storeRole || 'cashier',
+        storeRole: recordIsOwner ? 'owner' : 'cashier',
         storeName: record.storeName || 'Store',
       },
     ],
